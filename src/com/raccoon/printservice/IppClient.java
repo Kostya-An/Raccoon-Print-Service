@@ -466,12 +466,14 @@ public final class IppClient {
         Map<String, List<String>> map = new HashMap<>();
         int i = 8;
         int limit = payload.length;
+        String lastName = "";
         while (i < limit) {
             int tag = payload[i++] & 0xFF;
             if (tag == TAG_END_OF_ATTRIBUTES) {
                 break;
             }
             if (tag < 0x10) {
+                lastName = "";
                 continue; // delimiter / group tag
             }
             if (i + 2 > limit) {
@@ -479,11 +481,13 @@ public final class IppClient {
             }
             int nameLen = u16(payload, i);
             i += 2;
-            if (i + nameLen > limit) {
-                break;
+            if (nameLen > 0) {
+                if (i + nameLen > limit) {
+                    break;
+                }
+                lastName = new String(payload, i, nameLen, StandardCharsets.UTF_8);
+                i += nameLen;
             }
-            String name = new String(payload, i, nameLen, StandardCharsets.UTF_8);
-            i += nameLen;
             if (i + 2 > limit) {
                 break;
             }
@@ -495,11 +499,15 @@ public final class IppClient {
             String value = parseValue(tag, payload, i, valueLen);
             i += valueLen;
 
-            if (!name.isEmpty() && value != null) {
-                List<String> list = map.get(name);
+            // IPP encodes additional values of a multi-valued attribute with
+            // an empty attribute name: reuse the previous name instead of
+            // dropping the value.  This matters for media-supported,
+            // sides-supported, pwg-raster-* and other list attributes.
+            if (!lastName.isEmpty() && value != null) {
+                List<String> list = map.get(lastName);
                 if (list == null) {
                     list = new ArrayList<>();
-                    map.put(name, list);
+                    map.put(lastName, list);
                 }
                 if (list.size() < 512) {
                     list.add(value);
@@ -639,9 +647,11 @@ public final class IppClient {
     private static List<String> lowerValues(Map<String, List<String>> attrs, String name) {
         List<String> out = new ArrayList<>();
         for (String v : values(attrs, name)) {
-            String lower = v.toLowerCase(Locale.ROOT);
-            if (!out.contains(lower)) {
-                out.add(lower);
+            for (String part : v.split(",")) {
+                String lower = part.trim().toLowerCase(Locale.ROOT);
+                if (!lower.isEmpty() && !out.contains(lower)) {
+                    out.add(lower);
+                }
             }
         }
         return out;

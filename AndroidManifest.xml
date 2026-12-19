@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.raccoon.printservice"
-    android:versionCode="4"
-    android:versionName="2.2">
+    android:versionCode="5"
+    android:versionName="2.3">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -48,6 +48,17 @@
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".ManualDuplexActionReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".ManualDuplexActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="Двусторонняя печать"
+            android:theme="@style/RaccoonDialogTheme" />
     </application>
 
 </manifest>

@@ -56,6 +56,7 @@ final class PrintJobProcessor implements Runnable {
     private static final int SOURCE_DPI = 300;
     private static final long MAX_SOURCE_PIXELS = 16_000_000L;
     private static final int MAX_COPIES = 999;
+    private static final long MANUAL_DUPLEX_TIMEOUT_MS = 15L * 60L * 1000L;
 
     private interface MainAction {
         void run();
@@ -72,6 +73,7 @@ final class PrintJobProcessor implements Runnable {
         int resolutionH;
         int resolutionV;
         List<PageRange> pageRanges;
+        int pageParity = Prefs.PARITY_ALL;
     }
 
     private final RaccoonPrintService service;
@@ -89,6 +91,7 @@ final class PrintJobProcessor implements Runnable {
     public void run() {
         File input = null;
         File output = null;
+        File secondOutput = null;
         try {
             SharedPreferences prefs = Prefs.get(service);
 
@@ -194,6 +197,7 @@ final class PrintJobProcessor implements Runnable {
             }
 
             JobSettings settings = readJobSettings();
+            settings.pageParity = Prefs.getPageParity(prefs);
             MediaProfiles.Profile paper = resolvePaper(endpoint, settings);
             String sides = resolveSides(endpoint, settings);
             boolean colorRequested = settings.colorMode == PrintAttributes.COLOR_MODE_COLOR;
@@ -216,88 +220,134 @@ final class PrintJobProcessor implements Runnable {
 
             boolean pdfDocument = isPdf(input);
             List<PageRange> ranges = settings.pageRanges;
-            boolean allPages = isAllPages(ranges);
-            File sendFile;
             String media = paper.keyword;
 
-            if (pdfFormat) {
-                if (pdfDocument && allPages) {
-                    sendFile = input;
-                    if (cancelled()) {
-                        cancelJob();
-                        return;
-                    }
-                    progress(0.85f);
-                } else if (pdfDocument) {
-                    output = File.createTempFile("raccoon_job_", ".pdf", cache);
-                    encodePdfSubsetToPdf(input, output, paper, ranges, colorOutput);
-                    if (cancelled()) {
-                        cancelJob();
-                        return;
-                    }
-                    sendFile = output;
-                } else {
-                    output = File.createTempFile("raccoon_job_", ".pdf", cache);
-                    encodeImageToPdf(input, output, paper, colorOutput);
-                    if (cancelled()) {
-                        cancelJob();
-                        return;
-                    }
-                    sendFile = output;
+            boolean duplexRequested = Build.VERSION.SDK_INT >= 23
+                    && settings.duplexMode != PrintAttributes.DUPLEX_MODE_NONE;
+            boolean hardwareDuplex = !"one-sided".equals(sides);
+            // Printers without automatic duplex still get the duplex choice:
+            // print even pages first, ask the user to flip the stack, then
+            // print odd pages (manual two-pass duplex).
+            boolean manualDuplex = duplexRequested && !hardwareDuplex
+                    && settings.pageParity == Prefs.PARITY_ALL;
+            if (manualDuplex) {
+                int evenCount = countSelectedPages(input, pdfDocument, ranges, Prefs.PARITY_EVEN);
+                int oddCount = countSelectedPages(input, pdfDocument, ranges, Prefs.PARITY_ODD);
+                if (evenCount == 0 || oddCount == 0) {
+                    manualDuplex = false;
                 }
-            } else if (pwgFormat) {
-                output = File.createTempFile("raccoon_job_", ".pwg", cache);
-                if (pdfDocument) {
-                    encodePdf(input, output, true, paper, rasterDpi, pwgType, colorOutput, sides, ranges);
-                } else {
-                    encodeImage(input, output, true, paper, rasterDpi, pwgType, colorOutput, sides);
-                }
-                if (cancelled()) {
-                    cancelJob();
-                    return;
-                }
-                sendFile = output;
-            } else {
-                output = File.createTempFile("raccoon_job_", ".urf", cache);
-                if (pdfDocument) {
-                    encodePdf(input, output, false, paper, rasterDpi, null, false, sides, ranges);
-                } else {
-                    encodeImage(input, output, false, paper, rasterDpi, null, false, sides);
-                }
-                if (cancelled()) {
-                    cancelJob();
-                    return;
-                }
-                sendFile = output;
             }
-            if (sendFile == null || media == null) {
+
+            if (manualDuplex) {
+                output = buildOutput(input, pdfDocument, format, paper, rasterDpi, pwgType,
+                        colorOutput, "one-sided", ranges, Prefs.PARITY_EVEN);
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+                secondOutput = buildOutput(input, pdfDocument, format, paper, rasterDpi, pwgType,
+                        colorOutput, "one-sided", ranges, Prefs.PARITY_ODD);
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+            } else {
+                output = buildOutput(input, pdfDocument, format, paper, rasterDpi, pwgType,
+                        colorOutput, sides, ranges, settings.pageParity);
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+            }
+            if (output == null || (manualDuplex && secondOutput == null) || media == null) {
                 failJob("Не удалось подготовить документ к печати");
                 return;
             }
 
-            status("Отправка на " + endpoint.name + " ("
-                    + Prefs.authority(endpoint.host, endpoint.port) + ")…");
-            progress(0.9f);
             IppClient.PrintOptions options = new IppClient.PrintOptions();
             options.media = media;
             options.copies = Math.max(1, Math.min(settings.copies, MAX_COPIES));
-            options.sides = sides;
             options.colorMode = ippColorMode;
             options.rasterDpi = rasterDpi;
-            IppClient.Result result = IppClient.sendPrintJob(endpoint.host, endpoint.port,
-                    endpoint.path, sendFile, format, options, label, "Raccoon");
-            if (cancelled()) {
-                cancelJob();
-                return;
-            }
-            if (result.ok) {
-                progress(1.0f);
-                status(result.jobId > 0
-                        ? "Напечатано (задание принтера №" + result.jobId + ")"
-                        : "Напечатано");
-                completeJob();
+
+            if (manualDuplex) {
+                options.sides = "one-sided";
+                status("Печать чётных страниц на " + endpoint.name + " ("
+                        + Prefs.authority(endpoint.host, endpoint.port) + ")…");
+                progress(0.45f);
+                IppClient.Result first = IppClient.sendPrintJob(endpoint.host, endpoint.port,
+                        endpoint.path, output, format, options, label + " (чётные)", "Raccoon");
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+                if (!first.ok) {
+                    failJob("Не удалось напечатать чётные страницы: " + first.message);
+                    return;
+                }
+
+                final String token = ManualDuplexGate.create();
+                boolean shortEdge = settings.duplexMode == PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+                try {
+                    ManualDuplexNotification.show(service, token, shortEdge);
+                    status("Чётные страницы напечатаны. Переверните листы и нажмите «Продолжить» в уведомлении.");
+                    progress(0.6f);
+                    int gateResult = waitForDuplexConfirmation(token);
+                    if (cancelled() || gateResult == ManualDuplexGate.RESULT_CANCELLED) {
+                        cancelJob();
+                        return;
+                    }
+                    if (gateResult != ManualDuplexGate.RESULT_CONFIRMED) {
+                        failJob("Ожидание продолжения ручной двусторонней печати истекло. "
+                                + "Задание отменено.");
+                        return;
+                    }
+                } finally {
+                    ManualDuplexNotification.cancel(service, token);
+                    ManualDuplexGate.remove(token);
+                }
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+                status("Печать нечётных страниц на " + endpoint.name + " ("
+                        + Prefs.authority(endpoint.host, endpoint.port) + ")…");
+                progress(0.85f);
+                IppClient.Result second = IppClient.sendPrintJob(endpoint.host, endpoint.port,
+                        endpoint.path, secondOutput, format, options, label + " (нечётные)", "Raccoon");
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+                if (second.ok) {
+                    progress(1.0f);
+                    status(second.jobId > 0
+                            ? "Напечатано вручную с двух сторон (задание принтера №" + second.jobId + ")"
+                            : "Напечатано вручную с двух сторон");
+                    completeJob();
+                } else {
+                    failJob("Не удалось напечатать нечётные страницы: " + second.message);
+                }
             } else {
-                failJob(result.message);
+                options.sides = sides;
+                status("Отправка на " + endpoint.name + " ("
+                        + Prefs.authority(endpoint.host, endpoint.port) + ")…");
+                progress(0.9f);
+                IppClient.Result result = IppClient.sendPrintJob(endpoint.host, endpoint.port,
+                        endpoint.path, output, format, options, label, "Raccoon");
+                if (cancelled()) {
+                    cancelJob();
+                    return;
+                }
+                if (result.ok) {
+                    progress(1.0f);
+                    status(result.jobId > 0
+                            ? "Напечатано (задание принтера №" + result.jobId + ")"
+                            : "Напечатано");
+                    completeJob();
+                } else {
+                    failJob(result.message);
+                }
             }
         } catch (OutOfMemoryError e) {
             Log.w(TAG, "out of memory while processing job", e);
@@ -319,7 +369,113 @@ final class PrintJobProcessor implements Runnable {
                 //noinspection ResultOfMethodCallIgnored
                 output.delete();
             }
+            if (secondOutput != null && secondOutput != input) {
+                //noinspection ResultOfMethodCallIgnored
+                secondOutput.delete();
+            }
             service.clearCancel(jobId);
+        }
+    }
+
+    /**
+     * Builds the document for one print pass from the cached input file.
+     * Returns {@code input} itself for PDF passthrough, otherwise a new
+     * temporary file in the cache directory.
+     */
+    private File buildOutput(File input, boolean pdfDocument, String format,
+                             MediaProfiles.Profile paper, int rasterDpi, String pwgType,
+                             boolean colorOutput, String ippSides, List<PageRange> ranges,
+                             int parity) throws Exception {
+        boolean pdfFormat = PrinterEndpoint.FORMAT_PDF.equals(format);
+        boolean pwgFormat = PrinterEndpoint.FORMAT_PWG.equals(format);
+        if (pdfFormat && pdfDocument && parity == Prefs.PARITY_ALL && isAllPages(ranges)) {
+            progress(0.85f);
+            return input;
+        }
+        String ext = pdfFormat ? ".pdf" : (pwgFormat ? ".pwg" : ".urf");
+        File out = File.createTempFile("raccoon_job_", ext, service.getCacheDir());
+        try {
+            if (pdfDocument) {
+                if (pdfFormat) {
+                    encodePdfSubsetToPdf(input, out, paper, ranges, parity, colorOutput);
+                } else if (pwgFormat) {
+                    encodePdf(input, out, true, paper, rasterDpi, pwgType, colorOutput,
+                            ippSides, ranges, parity);
+                } else {
+                    encodePdf(input, out, false, paper, rasterDpi, null, false,
+                            ippSides, ranges, parity);
+                }
+            } else {
+                if (pdfFormat) {
+                    encodeImageToPdf(input, out, paper, colorOutput, ranges, parity);
+                } else if (pwgFormat) {
+                    encodeImage(input, out, true, paper, rasterDpi, pwgType, colorOutput,
+                            ippSides, ranges, parity);
+                } else {
+                    encodeImage(input, out, false, paper, rasterDpi, null, false,
+                            ippSides, ranges, parity);
+                }
+            }
+            if (cancelled()) {
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                return null;
+            }
+            return out;
+        } catch (Exception e) {
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            throw e;
+        }
+    }
+
+    private int waitForDuplexConfirmation(String token) {
+        long deadline = System.currentTimeMillis() + MANUAL_DUPLEX_TIMEOUT_MS;
+        while (true) {
+            int result = ManualDuplexGate.getResult(token);
+            if (result != ManualDuplexGate.RESULT_PENDING) {
+                return result;
+            }
+            if (cancelled()) {
+                return ManualDuplexGate.RESULT_CANCELLED;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return ManualDuplexGate.RESULT_TIMEOUT;
+            }
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ManualDuplexGate.RESULT_CANCELLED;
+            }
+        }
+    }
+
+    private int countSelectedPages(File input, boolean pdfDocument, List<PageRange> ranges,
+                                   int parity) throws Exception {
+        if (!pdfDocument) {
+            return isPageSelected(ranges, 1, parity) ? 1 : 0;
+        }
+        try (ParcelFileDescriptor pfd =
+                     ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            PdfRenderer renderer;
+            try {
+                renderer = new PdfRenderer(pfd);
+            } catch (IOException | SecurityException e) {
+                throw new IOException("Не удалось открыть PDF (возможно, файл повреждён или защищён паролем)");
+            }
+            try {
+                int count = 0;
+                int pageCount = renderer.getPageCount();
+                for (int i = 0; i < pageCount; i++) {
+                    if (isPageSelected(ranges, i + 1, parity)) {
+                        count++;
+                    }
+                }
+                return count;
+            } finally {
+                renderer.close();
+            }
         }
     }
 
@@ -579,7 +735,30 @@ final class PrintJobProcessor implements Runnable {
         return false;
     }
 
-    private static boolean isPageSelected(List<PageRange> ranges, int pageNumber1Based) {
+    private static boolean matchesParity(int pageNumber1Based, int parity) {
+        if (parity == Prefs.PARITY_ODD) {
+            return (pageNumber1Based & 1) == 1;
+        }
+        if (parity == Prefs.PARITY_EVEN) {
+            return (pageNumber1Based & 1) == 0;
+        }
+        return true;
+    }
+
+    private static String noSelectedPagesMessage(int parity) {
+        if (parity == Prefs.PARITY_ODD) {
+            return "В документе нет нечётных страниц для печати";
+        }
+        if (parity == Prefs.PARITY_EVEN) {
+            return "В документе нет чётных страниц для печати";
+        }
+        return "В документе не выбрано ни одной страницы для печати";
+    }
+
+    private static boolean isPageSelected(List<PageRange> ranges, int pageNumber1Based, int parity) {
+        if (!matchesParity(pageNumber1Based, parity)) {
+            return false;
+        }
         if (ranges == null || ranges.isEmpty()) {
             return true;
         }
@@ -600,7 +779,8 @@ final class PrintJobProcessor implements Runnable {
 
     private String encodePdf(File input, File rasterOut, boolean pwg,
                              MediaProfiles.Profile paper, int dpi, String pwgType,
-                             boolean colorOutput, String sides, List<PageRange> ranges) throws Exception {
+                             boolean colorOutput, String sides, List<PageRange> ranges,
+                             int parity) throws Exception {
         try (ParcelFileDescriptor pfd =
                      ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
             PdfRenderer renderer;
@@ -616,12 +796,12 @@ final class PrintJobProcessor implements Runnable {
                 }
                 List<Integer> selected = new ArrayList<>();
                 for (int i = 0; i < pageCount; i++) {
-                    if (isPageSelected(ranges, i + 1)) {
+                    if (isPageSelected(ranges, i + 1, parity)) {
                         selected.add(i);
                     }
                 }
                 if (selected.isEmpty()) {
-                    throw new IOException("В документе не выбрано ни одной страницы для печати");
+                    throw new IOException(noSelectedPagesMessage(parity));
                 }
                 final int total = selected.size();
                 final int targetW = MediaProfiles.widthPx(paper, dpi);
@@ -704,7 +884,8 @@ final class PrintJobProcessor implements Runnable {
     // ---------------------------------------------------------------------
 
     private String encodePdfSubsetToPdf(File input, File pdfOut, MediaProfiles.Profile paper,
-                                        List<PageRange> ranges, boolean colorOutput) throws Exception {
+                                        List<PageRange> ranges, int parity,
+                                        boolean colorOutput) throws Exception {
         List<File> jpegs = new ArrayList<>();
         try (ParcelFileDescriptor pfd =
                      ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
@@ -721,12 +902,12 @@ final class PrintJobProcessor implements Runnable {
                 }
                 List<Integer> selected = new ArrayList<>();
                 for (int i = 0; i < pageCount; i++) {
-                    if (isPageSelected(ranges, i + 1)) {
+                    if (isPageSelected(ranges, i + 1, parity)) {
                         selected.add(i);
                     }
                 }
                 if (selected.isEmpty()) {
-                    throw new IOException("В документе не выбрано ни одной страницы для печати");
+                    throw new IOException(noSelectedPagesMessage(parity));
                 }
                 final int total = selected.size();
                 final int canvasW = MediaProfiles.widthPx(paper, SOURCE_DPI);
@@ -800,7 +981,11 @@ final class PrintJobProcessor implements Runnable {
 
     private String encodeImage(File input, File rasterOut, boolean pwg,
                                MediaProfiles.Profile paper, int dpi, String pwgType,
-                               boolean colorOutput, String sides) throws Exception {
+                               boolean colorOutput, String sides, List<PageRange> ranges,
+                               int parity) throws Exception {
+        if (!isPageSelected(ranges, 1, parity)) {
+            throw new IOException(noSelectedPagesMessage(parity));
+        }
         status("Обработка изображения…");
         progress(0.08f);
 
@@ -855,7 +1040,11 @@ final class PrintJobProcessor implements Runnable {
     // ---------------------------------------------------------------------
 
     private String encodeImageToPdf(File input, File pdfOut, MediaProfiles.Profile paper,
-                                    boolean colorOutput) throws Exception {
+                                    boolean colorOutput, List<PageRange> ranges,
+                                    int parity) throws Exception {
+        if (!isPageSelected(ranges, 1, parity)) {
+            throw new IOException(noSelectedPagesMessage(parity));
+        }
         status("Обработка изображения…");
         progress(0.08f);
 

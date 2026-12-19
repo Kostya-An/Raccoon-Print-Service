@@ -458,7 +458,7 @@ public final class PrinterEndpoint {
         boolean shortEdge = supportsTwoSidedShortEdge();
         sb.append("\nДвусторонняя: ");
         if (!longEdge && !shortEdge) {
-            sb.append("нет");
+            sb.append("нет аппаратной (Raccoon умеет ручную: чётные, затем нечётные страницы)");
         } else if (longEdge && shortEdge) {
             sb.append("да (длинный и короткий край)");
         } else if (longEdge) {

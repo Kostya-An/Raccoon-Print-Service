@@ -51,7 +51,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Printer settings -->
+        <!-- Main card: printer list is the primary element -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -63,34 +63,11 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="ПРИНТЕР"
+                android:text="ПРИНТЕРЫ"
                 android:textColor="#0F766E"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:letterSpacing="0.08" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="IP-адрес или имя"
-                android:textColor="#334155"
-                android:textSize="13sp" />
-
-            <EditText
-                android:id="@+id/edit_host"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:background="@drawable/bg_input"
-                android:hint="192.168.1.100"
-                android:imeOptions="actionNext"
-                android:inputType="textUri"
-                android:padding="12dp"
-                android:singleLine="true"
-                android:textColor="#0F172A"
-                android:textColorHint="#94A3B8"
-                android:textSize="16sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -98,90 +75,71 @@
                 android:layout_marginTop="12dp"
                 android:orientation="horizontal">
 
-                <LinearLayout
+                <Button
+                    android:id="@+id/btn_scan"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.15"
+                    android:backgroundTint="#0F766E"
+                    android:minHeight="48dp"
+                    android:text="Найти принтеры"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+
+                <Space
+                    android:layout_width="10dp"
+                    android:layout_height="1dp" />
+
+                <Button
+                    android:id="@+id/btn_add_printer"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Порт IPP"
-                        android:textColor="#334155"
-                        android:textSize="13sp" />
-
-                    <EditText
-                        android:id="@+id/edit_port"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="631"
-                        android:imeOptions="actionNext"
-                        android:inputType="number"
-                        android:padding="12dp"
-                        android:singleLine="true"
-                        android:textColor="#0F172A"
-                        android:textColorHint="#94A3B8"
-                        android:textSize="16sp" />
-                </LinearLayout>
-
-                <Space
-                    android:layout_width="12dp"
-                    android:layout_height="1dp" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1.4"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Путь IPP"
-                        android:textColor="#334155"
-                        android:textSize="13sp" />
-
-                    <EditText
-                        android:id="@+id/edit_path"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="/ipp/print"
-                        android:imeOptions="actionNext"
-                        android:inputType="textUri"
-                        android:padding="12dp"
-                        android:singleLine="true"
-                        android:textColor="#0F172A"
-                        android:textColorHint="#94A3B8"
-                        android:textSize="16sp" />
-                </LinearLayout>
+                    android:backgroundTint="#2563EB"
+                    android:minHeight="48dp"
+                    android:text="Добавить принтер"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/text_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_status"
+                android:lineSpacingExtra="3dp"
+                android:padding="13dp"
+                android:text="Нажмите «Найти принтеры» или «Добавить принтер». Найденные и добавленные вручную принтеры появятся в списке ниже и в меню печати Android."
+                android:textColor="#334155"
+                android:textSize="14sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Название в меню печати"
-                android:textColor="#334155"
-                android:textSize="13sp" />
+                android:layout_marginTop="16dp"
+                android:text="СПИСОК ПРИНТЕРОВ"
+                android:textColor="#0F766E"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.08" />
 
-            <EditText
-                android:id="@+id/edit_name"
+            <LinearLayout
+                android:id="@+id/printer_list"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:background="@drawable/bg_input"
-                android:imeOptions="actionDone"
-                android:inputType="textCapSentences"
-                android:padding="12dp"
-                android:singleLine="true"
-                android:textColor="#0F172A"
-                android:textColorHint="#94A3B8"
-                android:textSize="16sp" />
+                android:layout_marginTop="2dp"
+                android:orientation="vertical" />
+
+            <TextView
+                android:id="@+id/text_empty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="3dp"
+                android:text="Принтеров пока нет. Нажмите «Найти принтеры», чтобы найти принтеры в сети, или «Добавить принтер», чтобы указать IP-адрес вручную."
+                android:textColor="#64748B"
+                android:textSize="13sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -190,28 +148,28 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btn_save"
+                    android:id="@+id/btn_print_options"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:backgroundTint="#2563EB"
+                    android:backgroundTint="#E2E8F0"
                     android:minHeight="48dp"
-                    android:text="Сохранить"
+                    android:text="Параметры печати"
                     android:textAllCaps="false"
-                    android:textColor="#FFFFFF" />
+                    android:textColor="#0F172A" />
 
                 <Space
                     android:layout_width="10dp"
                     android:layout_height="1dp" />
 
                 <Button
-                    android:id="@+id/btn_check"
+                    android:id="@+id/btn_check_updates"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:backgroundTint="#E2E8F0"
                     android:minHeight="48dp"
-                    android:text="Проверить связь"
+                    android:text="Обновления"
                     android:textAllCaps="false"
                     android:textColor="#0F172A" />
             </LinearLayout>
@@ -223,142 +181,31 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btn_test"
+                    android:id="@+id/btn_how_to"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:backgroundTint="#0F766E"
+                    android:backgroundTint="#E2E8F0"
                     android:minHeight="48dp"
-                    android:text="Тестовая печать"
+                    android:text="Как включить"
                     android:textAllCaps="false"
-                    android:textColor="#FFFFFF" />
+                    android:textColor="#0F172A" />
 
                 <Space
                     android:layout_width="10dp"
                     android:layout_height="1dp" />
 
                 <Button
-                    android:id="@+id/btn_print_settings"
+                    android:id="@+id/btn_supported"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1.35"
+                    android:layout_weight="1.25"
                     android:backgroundTint="#E2E8F0"
                     android:minHeight="48dp"
-                    android:text="Настройки печати"
+                    android:text="Что поддерживается"
                     android:textAllCaps="false"
                     android:textColor="#0F172A" />
             </LinearLayout>
-
-            <Button
-                android:id="@+id/btn_scan"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:backgroundTint="#0F766E"
-                android:minHeight="48dp"
-                android:text="Поиск принтеров в сети"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_check_updates"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:backgroundTint="#E2E8F0"
-                android:minHeight="48dp"
-                android:text="Проверить обновления"
-                android:textAllCaps="false"
-                android:textColor="#0F172A" />
-
-            <TextView
-                android:id="@+id/text_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_status"
-                android:lineSpacingExtra="3dp"
-                android:padding="13dp"
-                android:text="Проверьте адрес принтера и нажмите «Проверить связь» или найдите принтеры в сети."
-                android:textColor="#334155"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/text_discovered"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingExtra="3dp"
-                android:text="Найденные в сети принтеры появятся здесь и в меню печати Android."
-                android:textColor="#475569"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <!-- How to enable -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="КАК ВКЛЮЧИТЬ"
-                android:textColor="#0F766E"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:letterSpacing="0.08" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="5dp"
-                android:text="1.  Настройки Android → Подключённые устройства → Печать → Raccoon Print Service → включить.\n2.  В любом приложении: Поделиться или ⋮ → Печать → выберите нужный принтер из списка.\n3.  Принтеры в той же Wi-Fi/LAN сети находятся автоматически (mDNS/AirPrint/IPP Everywhere); ручной адрес можно указать в полях выше."
-                android:textColor="#1E293B"
-                android:textSize="14sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="#ECFDF5"
-                android:lineSpacingExtra="3dp"
-                android:padding="12dp"
-                android:text="Raccoon сам превращает документ в понятный принтеру формат: PDF (если принтер его принимает), Apple Raster (URF) или PWG Raster, и отправляет его по IPP. Поддерживаются IPP-принтеры разных производителей, а не только Xerox WorkCentre 3025."
-                android:textColor="#065F46"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <!-- Supported -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="ЧТО ПОДДЕРЖИВАЕТСЯ"
-                android:textColor="#0F766E"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:letterSpacing="0.08" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="4dp"
-                android:text="•  Документы PDF (включая многостраничные) и изображения JPG / PNG / WebP / BMP.\n•  Автопоиск принтеров в Wi-Fi/LAN сети (mDNS/AirPrint) и сканирование подсети.\n•  Форматы печати: PDF напрямую, Apple Raster (URF) и PWG Raster (IPP Everywhere).\n•  Бумага, копии, цвет, двусторонняя печать (Android 6.0+), разрешение 300/600 dpi и диапазон страниц — если принтер это поддерживает.\n•  Цвет сохраняется при печати PDF и в цветном PWG Raster; URF печатает в оттенках серого.\n•  Автоматическая проверка обновлений раз в сутки."
-                android:textColor="#1E293B"
-                android:textSize="14sp" />
         </LinearLayout>
 
         <TextView
@@ -366,7 +213,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:gravity="center"
-            android:text="Raccoon Print Service 2.2 · открытый код (GitHub)"
+            android:text="Raccoon Print Service 2.3 · открытый код (GitHub)"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
     </LinearLayout>

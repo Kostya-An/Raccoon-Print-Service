@@ -305,6 +305,9 @@ public class RaccoonDiscoverySession extends PrinterDiscoverySession {
                 }
                 boolean manual = PrinterEndpoint.MANUAL_ID.equals(ep.id);
                 boolean configured = ep.host != null && !ep.host.isEmpty();
+                if (manual && !Prefs.isManualConfigured(prefs)) {
+                    continue;
+                }
                 if (!configured && !manual) {
                     continue;
                 }
@@ -453,26 +456,34 @@ public class RaccoonDiscoverySession extends PrinterDiscoverySession {
         }
 
         // ---- Duplex (API 23+) -------------------------------------------------
+        // If the printer has no hardware duplexer, still offer both duplex
+        // modes: Raccoon prints even pages, asks to flip the stack, then
+        // prints odd pages (manual two-pass duplex).
         if (android.os.Build.VERSION.SDK_INT >= 23) {
             int modes = PrintAttributes.DUPLEX_MODE_NONE;
             int defaultMode = PrintAttributes.DUPLEX_MODE_NONE;
-            boolean longEdge = ep.supportsTwoSidedLongEdge();
-            boolean shortEdge = ep.supportsTwoSidedShortEdge();
+            boolean hwLong = ep.supportsTwoSidedLongEdge();
+            boolean hwShort = ep.supportsTwoSidedShortEdge();
+            boolean manual = !hwLong && !hwShort;
+            boolean longEdge = hwLong || manual;
+            boolean shortEdge = hwShort || manual;
             if (longEdge) {
                 modes |= PrintAttributes.DUPLEX_MODE_LONG_EDGE;
             }
             if (shortEdge) {
                 modes |= PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
             }
-            String sidesDefault = ep.sidesDefault == null ? ""
-                    : ep.sidesDefault.trim().toLowerCase(Locale.ROOT);
-            if ("two-sided-short-edge".equals(sidesDefault) && shortEdge) {
-                defaultMode = PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
-            } else if ("two-sided-long-edge".equals(sidesDefault) && longEdge) {
-                defaultMode = PrintAttributes.DUPLEX_MODE_LONG_EDGE;
-            } else if ("two-sided".equals(sidesDefault) && (longEdge || shortEdge)) {
-                defaultMode = longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE
-                        : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+            if (!manual) {
+                String sidesDefault = ep.sidesDefault == null ? ""
+                        : ep.sidesDefault.trim().toLowerCase(Locale.ROOT);
+                if ("two-sided-short-edge".equals(sidesDefault) && shortEdge) {
+                    defaultMode = PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+                } else if ("two-sided-long-edge".equals(sidesDefault) && longEdge) {
+                    defaultMode = PrintAttributes.DUPLEX_MODE_LONG_EDGE;
+                } else if ("two-sided".equals(sidesDefault) && (longEdge || shortEdge)) {
+                    defaultMode = longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE
+                            : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+                }
             }
             builder.setDuplexModes(modes, defaultMode);
         }

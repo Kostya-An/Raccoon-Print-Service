@@ -90,7 +90,11 @@ git push --force origin refs/tags/v2.1.0
 | `src/.../PdfImageBuilder.java` | Минимальный PDF из JPEG (одна или несколько страниц) для PDF-принтеров |
 | `src/.../IppClient.java` | Мини-клиент IPP/1.1: `Get-Printer-Attributes` (форматы, бумага, дуплекс, цвет, разрешения), `Print-Job` с `PrintOptions` (`media`, `copies`, `sides`, `print-color-mode`, `printer-resolution`) |
 | `src/.../MediaProfiles.java` | Каталог бумаги: IPP-ключ → размеры в mils/пунктах/пикселях 300/600 dpi; разбор произвольных `*_<w>x<h>mm|in` |
-| `src/.../SettingsActivity.java` | Экран приложения: настройки, поиск в сети, проверка связи, тестовая печать, проверка и установка обновлений |
+| `src/.../SettingsActivity.java` | Главный экран: список принтеров (поиск, добавление вручную, проверка/тест/изменение/удаление), диалоги «Параметры печати», «Как включить», «Что поддерживается», проверка и установка обновлений |
+| `src/.../ManualDuplexGate.java` | Состояние ручного дуплекса: ожидает подтверждения «перевернуть стопку» между проходами чётных и нечётных страниц |
+| `src/.../ManualDuplexNotification.java` | Уведомление с кнопками «Перевернул, печатать дальше» и «Отменить» для ручного дуплекса |
+| `src/.../ManualDuplexActionReceiver.java` | Приём действий уведомления ручного дуплекса и запуск второго прохода |
+| `src/.../ManualDuplexActivity.java` | Диалог подтверждения переворота стопки для ручного дуплекса |
 | `src/.../UpdateManager.java` | Проверка последнего стабильного релиза GitHub API, числовое сравнение версий, загрузка APK по HTTPS с проверкой размера и SHA-256 |
 | `src/.../UpdateInstaller.java` | Установка скачанного APK через `PackageInstaller` session (API 21+), статусный `PendingIntent` |
 | `src/.../UpdateInstallReceiver.java` | Приём статусов установки, запуск системного подтверждения, сообщения о результате и ошибках |
@@ -100,12 +104,16 @@ git push --force origin refs/tags/v2.1.0
 
 1. **Поиск.** `RaccoonDiscoverySession.onStartPrinterDiscovery()` запускает `MdnsBrowser` (`_ipp._tcp.local.`). Для каждого найденного сервиса из TXT берутся имя, путь `rp`, список форматов `pdl` и `URF`, создаётся `PrinterEndpoint` и сохраняется в `Prefs`. Затем в фоне выполняется `Get-Printer-Attributes`, чтобы узнать точные `document-format-supported`, `urf-supported`, `pwg-raster-document-type-supported`, `pwg-raster-document-resolution-supported`, `media-supported`/`media-default`/`media-ready`, `sides-supported`/`sides-default`, `print-color-mode-supported`/`print-color-mode-default`, цвет и модель. Android получает все принтеры через `addPrinters(List<PrinterInfo>)`.
 2. **Ручной режим.** Настроенный в приложении принтер всегда присутствует в списке под своим `PrinterId` (`raccoon_manual`), его возможности тоже обновляются фоновым опросом.
-3. **Сканирование LAN.** Кнопка «Поиск принтеров в сети» дополнительно сканирует локальную подсеть `/24` по порту 631 и опрашивает IPP-пути `/ipp/print`, `/ipp/`, `/ipp`, `/`; найденные принтеры сохраняются и появляются в системном меню печати.
+3. **Сканирование LAN.** Кнопка «Найти принтеры» дополнительно сканирует локальную подсеть `/24` по порту 631 и опрашивает IPP-пути `/ipp/print`, `/ipp/`, `/ipp`, `/`; найденные принтеры сохраняются и появляются в системном меню печати. Ручное добавление — кнопка «Добавить принтер» и диалог с IP-адресом, портом, путём и названием.
 4. **Возможности для диалога печати.** `RaccoonDiscoverySession.buildCapabilities()` строит `PrinterCapabilitiesInfo`: форматы бумаги из `media-supported` (с `media-default` по умолчанию; `PrintAttributes.MediaSize` с IPP-ключом в `id`), дуплекс из `sides-supported` (только API 23+), цветовые режимы по реальным возможностям вывода, разрешения 300/600 dpi для растров и номинальные 600 dpi для PDF.
 5. **Печать.** Android вызывает `onPrintJobQueued` → `PrintJobProcessor` получает `PrintJobInfo.getPrinterId().getLocalId()`, находит `PrinterEndpoint`, читает выбранные пользователем `copies`, `pages`, `mediaSize`, `colorMode`, `duplexMode`, `resolution` и выбирает формат:
    - `application/pdf` → PDF отправляется как есть (или перерисовывается в многостраничный PDF из изображений при выборе части страниц); для картинок собирается PDF с JPEG;
    - `image/urf` (W8) → `PdfRenderer` рендерит страницы в 300 dpi bitmap, `UrfEncoder` масштабирует под сетку 300/600 dpi выбранного формата бумаги, переводит в серый и пишет URF (`UNIRAST\0`, 32-байтный заголовок страницы с флагами simplex/duplex, PackBits + повтор строк);
    - `image/pwg-raster` → `PwgRasterEncoder` пишет `RaS2`, 1796-байтный заголовок страницы PWG (включая duplex/tumble и цветовое пространство) и строки, сжатые модифицированным PackBits; при цветном режиме и наличии `srgb_8` кодирует настоящий 24-бит RGB, иначе серый.
+
+   Перед печатью применяется фильтр **чётных/нечётных страниц** (`Prefs.getPageParity()`, `PrintJobProcessor.matchesParity()`): если выбраны только чётные или только нечётные, в задание попадают только страницы с соответствующей номером чётностью (нумерация с 1).
+
+   **Ручной дуплекс.** Если выбран дуплекс (`duplexMode != NONE`), но `sides-supported` не содержит двусторонних режимов и страница не отфильтрована по чётности (`pageParity == ALL`), `PrintJobProcessor` печатает в два прохода: сначала чётные страницы (в обратном порядке), затем `ManualDuplexGate` показывает уведомление (`ManualDuplexNotification`) с кнопками подтверждения; по «Перевернул» (`ManualDuplexActionReceiver`) запускается второй проход с нечётными. При отмене второе задание не отправляется. В `RaccoonDiscoverySession` дуплекс-режимы (`DUPLEX_MODE_LONG_EDGE`/`SHORT_EDGE`) рекламируются даже без аппаратной поддержки, чтобы пользователь мог выбрать ручной режим.
 6. **Отправка.** `IppClient` шлёт `Print-Job` (`application/ipp`) с `document-format`, `media` (IPP-ключ выбранной бумаги), `copies`, `sides`, `print-color-mode` (только когда режим известен/поддерживается принтером) и `printer-resolution` для растров. Задание считается выполненным после успешного IPP-ответа.
 7. **Обновления.** `SettingsActivity` при запуске сверяет время последней проверки (`Prefs.KEY_UPDATE_LAST_CHECK`, ключ `update_last_check_ms`) и, если прошло не менее 24 часов (или проверка ещё не выполнялась), запускает `UpdateManager.checkForUpdate()` в фоне. Запрос идёт на `https://api.github.com/repos/Kostya-An/Raccoon-Print-Service/releases/latest` с `User-Agent`; `tag_name` сравнивается с `versionName` числовым сравнением компонентов (`v2.2.0` равно `2.2`), draft/prerelease пропускаются. Если версия новее, показывается диалог с номером версии, размером APK и текстом релиза. Кнопка «Проверить обновления» запускает ту же проверку вручную и сообщает об ошибках сети; автоматическая проверка при ошибке молчит.
 
@@ -114,6 +122,18 @@ git push --force origin refs/tags/v2.1.0
    Установка выполняется в `UpdateInstaller.install()` через `PackageInstaller` session с `MODE_FULL_INSTALL`: APK копируется в сессию (`openWrite("base.apk")`), затем `commit(statusIntent)`. Это работает на API 21+ и не требует `FileProvider`/`file://` (на Android 5–6 системный установщик принимает только `file://`, а внутренние файлы недоступны другим приложениям). `UpdateInstallReceiver` (неэкспортируемый, explicit `PendingIntent`) при `STATUS_PENDING_USER_ACTION` запускает системное окно подтверждения, а по финальному статусу показывает результат и обновляет статус в `SettingsActivity` через слабую ссылку `UpdateInstaller.Listener`. Отменённая установка возвращает `STATUS_FAILURE_ABORTED`; конфликт подписи — `STATUS_FAILURE_CONFLICT`. Разрешение `REQUEST_INSTALL_PACKAGES` объявлено в манифесте.
 
 > Проверено на Xerox WorkCentre 3025: IPP Print-Job с URF (`W8`, 4960×7016, 600 dpi) завершается статусом `job-completed-successfully` (job-state=9). Остальные форматы, производители и новые параметры (дуплекс, цвет `srgb_8`, произвольные бумаги) реализованы по спецификациям PWG 5102.4 / CUPS и требуют проверки на конкретных устройствах — сообщайте о результатах в Issues.
+
+### JVM-тесты парсера и фильтрации страниц
+
+Для проверки IPP-парсера и фильтра чётности без устройства есть автономный тест `RaccoonParserTest` (не входит в APK): он проверяет разбор многозначных IPP-атрибутов (`media-supported`, `sides-supported`, `document-format-supported`, `print-color-mode-supported`, `urf-supported`), значения с разделителями по запятой, `matchesParity`/`isPageSelected` и каталог `MediaProfiles`. Запуск:
+
+```powershell
+# Скомпилированные классы лежат в build\classes после build.ps1
+& javac.exe -encoding UTF-8 -cp "build\classes;C:\Android\platforms\android-30\android.jar" -d tmp-tests RaccoonParserTest.java
+& java.exe -cp "tmp-tests;build\classes;C:\Android\platforms\android-30\android.jar" RaccoonParserTest
+```
+
+Ожидаемый вывод — `ALL TESTS PASSED`.
 
 ## Гигиена репозитория
 

@@ -28,6 +28,11 @@ public final class Prefs {
     public static final String KEY_NAME = "printer_name";
     public static final String KEY_PRINTERS = "printers_json";
     public static final String KEY_UPDATE_LAST_CHECK = "update_last_check_ms";
+    public static final String KEY_PAGE_PARITY = "page_parity";
+
+    public static final int PARITY_ALL = 0;
+    public static final int PARITY_ODD = 1;
+    public static final int PARITY_EVEN = 2;
 
     public static final String DEFAULT_HOST = "192.168.1.100";
     public static final int DEFAULT_PORT = 631;
@@ -48,6 +53,35 @@ public final class Prefs {
 
     public static void setLastUpdateCheck(SharedPreferences prefs, long timeMs) {
         prefs.edit().putLong(KEY_UPDATE_LAST_CHECK, timeMs).apply();
+    }
+
+    /** Page selection filter: all pages, odd only or even only. */
+    public static int getPageParity(SharedPreferences prefs) {
+        int value = prefs.getInt(KEY_PAGE_PARITY, PARITY_ALL);
+        if (value < PARITY_ALL || value > PARITY_EVEN) {
+            return PARITY_ALL;
+        }
+        return value;
+    }
+
+    public static void setPageParity(SharedPreferences prefs, int parity) {
+        if (parity < PARITY_ALL || parity > PARITY_EVEN) {
+            parity = PARITY_ALL;
+        }
+        prefs.edit().putInt(KEY_PAGE_PARITY, parity).apply();
+    }
+
+    /**
+     * True once the user has saved a manual printer (legacy installs also
+     * have the host key stored). On a fresh install the placeholder default
+     * address is not shown as a configured printer.
+     */
+    public static boolean isManualConfigured(SharedPreferences prefs) {
+        if (!prefs.contains(KEY_HOST)) {
+            return false;
+        }
+        String host = getHost(prefs);
+        return host != null && !host.trim().isEmpty();
     }
 
     // ---------------------------------------------------------------------

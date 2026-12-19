@@ -22,11 +22,15 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.format.Formatter;
 import android.util.Log;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -53,18 +57,15 @@ public class SettingsActivity extends Activity {
     private static final int COLOR_STATUS_NORMAL = 0xFF334155;
     private static final int COLOR_STATUS_ERROR = 0xFFB91C1C;
 
-    private EditText hostEdit;
-    private EditText portEdit;
-    private EditText pathEdit;
-    private EditText nameEdit;
-    private Button saveButton;
-    private Button checkButton;
-    private Button testButton;
     private Button scanButton;
-    private Button printSettingsButton;
+    private Button addPrinterButton;
+    private Button printOptionsButton;
     private Button checkUpdatesButton;
+    private Button howToButton;
+    private Button supportedButton;
     private TextView statusView;
-    private TextView discoveredView;
+    private TextView emptyView;
+    private LinearLayout printerList;
 
     private ExecutorService executor;
     private ExecutorService updateExecutor;
@@ -100,18 +101,15 @@ public class SettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
 
-        hostEdit = findViewById(R.id.edit_host);
-        portEdit = findViewById(R.id.edit_port);
-        pathEdit = findViewById(R.id.edit_path);
-        nameEdit = findViewById(R.id.edit_name);
-        saveButton = findViewById(R.id.btn_save);
-        checkButton = findViewById(R.id.btn_check);
-        testButton = findViewById(R.id.btn_test);
         scanButton = findViewById(R.id.btn_scan);
-        printSettingsButton = findViewById(R.id.btn_print_settings);
+        addPrinterButton = findViewById(R.id.btn_add_printer);
+        printOptionsButton = findViewById(R.id.btn_print_options);
         checkUpdatesButton = findViewById(R.id.btn_check_updates);
+        howToButton = findViewById(R.id.btn_how_to);
+        supportedButton = findViewById(R.id.btn_supported);
         statusView = findViewById(R.id.text_status);
-        discoveredView = findViewById(R.id.text_discovered);
+        emptyView = findViewById(R.id.text_empty);
+        printerList = findViewById(R.id.printer_list);
 
         executor = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
@@ -136,44 +134,42 @@ public class SettingsActivity extends Activity {
             }
         });
 
-        loadFields();
-        refreshDiscoveredList();
+        refreshPrinterList();
 
-        saveButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideKeyboard();
-                saveFromFields(true);
-            }
-        });
-        checkButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                checkConnection();
-            }
-        });
-        testButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendTestPage();
-            }
-        });
         scanButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startNetworkScan();
             }
         });
-        printSettingsButton.setOnClickListener(new View.OnClickListener() {
+        addPrinterButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openSystemPrintSettings();
+                showAddPrinterDialog();
+            }
+        });
+        printOptionsButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPrintOptionsDialog();
             }
         });
         checkUpdatesButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 checkForUpdates(true);
+            }
+        });
+        howToButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showHowToDialog();
+            }
+        });
+        supportedButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showSupportedDialog();
             }
         });
 
@@ -183,7 +179,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refreshDiscoveredList();
+        refreshPrinterList();
         resumePendingInstallIfNeeded();
     }
 
@@ -210,24 +206,69 @@ public class SettingsActivity extends Activity {
         super.onDestroy();
     }
 
-    private void loadFields() {
-        SharedPreferences prefs = Prefs.get(this);
-        hostEdit.setText(Prefs.getHost(prefs));
-        portEdit.setText(String.valueOf(Prefs.getPort(prefs)));
-        pathEdit.setText(Prefs.getPath(prefs));
-        nameEdit.setText(Prefs.getName(prefs));
+    private static final class PrinterForm {
+        EditText host;
+        EditText port;
+        EditText path;
+        EditText name;
     }
 
-    /** Validates the form, stores it in SharedPreferences and optionally reports success. */
-    private boolean saveFromFields(boolean announce) {
-        String host = Prefs.normalizeHost(hostEdit.getText().toString());
+    private void showAddPrinterDialog() {
+        if (busy) {
+            return;
+        }
+        SharedPreferences prefs = Prefs.get(this);
+        boolean exists = Prefs.isManualConfigured(prefs);
+        View view = LayoutInflater.from(this).inflate(R.layout.dialog_add_printer, null);
+        final PrinterForm form = new PrinterForm();
+        form.host = view.findViewById(R.id.edit_host);
+        form.port = view.findViewById(R.id.edit_port);
+        form.path = view.findViewById(R.id.edit_path);
+        form.name = view.findViewById(R.id.edit_name);
+        if (exists) {
+            form.host.setText(Prefs.getHost(prefs));
+            form.port.setText(String.valueOf(Prefs.getPort(prefs)));
+            form.path.setText(Prefs.getPath(prefs));
+            form.name.setText(Prefs.getName(prefs));
+        } else {
+            form.host.setText("");
+            form.port.setText(String.valueOf(Prefs.DEFAULT_PORT));
+            form.path.setText(Prefs.DEFAULT_PATH);
+            form.name.setText("");
+        }
+
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(exists ? "Изменить принтер" : "Добавить принтер")
+                .setView(view)
+                .setPositiveButton("Сохранить", null)
+                .setNegativeButton("Отмена", null)
+                .create();
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                if (savePrinterForm(form, true)) {
+                                    dialog.dismiss();
+                                }
+                            }
+                        });
+            }
+        });
+        dialog.show();
+    }
+
+    /** Validates the manual printer dialog, stores it in SharedPreferences and refreshes the list. */
+    private boolean savePrinterForm(PrinterForm form, boolean announce) {
+        String host = Prefs.normalizeHost(form.host.getText().toString());
         if (host.isEmpty()) {
-            showStatus("Укажите IP-адрес или имя принтера (например, 192.168.1.100).", true);
-            hostEdit.requestFocus();
+            showFormError(form.host, "Укажите IP-адрес или имя принтера (например, 192.168.1.100).");
             return false;
         }
 
-        String portText = portEdit.getText().toString().trim();
+        String portText = form.port.getText().toString().trim();
         int port = Prefs.DEFAULT_PORT;
         if (!portText.isEmpty()) {
             try {
@@ -236,13 +277,12 @@ public class SettingsActivity extends Activity {
                 port = -1;
             }
             if (port < 1 || port > 65535) {
-                showStatus("Порт должен быть числом от 1 до 65535 (у IPP обычно 631).", true);
-                portEdit.requestFocus();
+                showFormError(form.port, "Порт должен быть числом от 1 до 65535 (у IPP обычно 631).");
                 return false;
             }
         }
 
-        String path = pathEdit.getText().toString().trim();
+        String path = form.path.getText().toString().trim();
         if (path.isEmpty()) {
             path = Prefs.DEFAULT_PATH;
         }
@@ -250,52 +290,148 @@ public class SettingsActivity extends Activity {
             path = "/" + path;
         }
 
-        String name = nameEdit.getText().toString().trim();
+        String name = form.name.getText().toString().trim();
         if (name.isEmpty()) {
             name = Prefs.DEFAULT_NAME;
         }
 
-        hostEdit.setText(host);
-        portEdit.setText(String.valueOf(port));
-        pathEdit.setText(path);
-        nameEdit.setText(name);
+        form.host.setText(host);
+        form.port.setText(String.valueOf(port));
+        form.path.setText(path);
+        form.name.setText(name);
 
         Prefs.save(Prefs.get(this), host, port, path, name);
 
         if (announce) {
-            showStatus("Настройки сохранены.\nВ меню печати Android принтер называется «" + name
-                    + "».\nАдрес: " + Prefs.authority(host, port) + path
-                    + "\nНайденные в сети принтеры добавляются в меню печати автоматически.", false);
+            showStatus("Принтер сохранён: «" + name + "».\n" + Prefs.authority(host, port) + path
+                    + "\nОн появился в списке и в меню печати Android.", false);
         }
+        refreshPrinterList();
         return true;
+    }
+
+    private void showFormError(EditText field, String message) {
+        showStatus(message, true);
+        try {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {
+        }
+        field.requestFocus();
+    }
+
+    private void showPrintOptionsDialog() {
+        if (busy) {
+            return;
+        }
+        final String[] items = {
+                "Все страницы",
+                "Только нечётные (1, 3, 5…)",
+                "Только чётные (2, 4, 6…)"
+        };
+        int checked = Prefs.getPageParity(Prefs.get(this));
+        new AlertDialog.Builder(this)
+                .setTitle("Параметры печати")
+                .setMessage("Какие страницы документа отправлять на печать. Фильтр применяется вместе "
+                        + "с диапазоном, выбранным в системном диалоге печати Android.\n\n"
+                        + "Для ручной двусторонней печати включите «Двусторонняя печать» в системном "
+                        + "диалоге: на принтере без автодуплекса Raccoon сначала напечатает чётные "
+                        + "страницы, попросит перевернуть листы и затем напечатает нечётные.")
+                .setSingleChoiceItems(items, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Prefs.setPageParity(Prefs.get(SettingsActivity.this), which);
+                        showStatus("Параметры печати сохранены: " + items[which] + ".", false);
+                        dialog.dismiss();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void showHowToDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Как включить")
+                .setMessage("1.  Настройки Android → Подключённые устройства → Печать → "
+                        + "Raccoon Print Service → включить.\n\n"
+                        + "2.  В любом приложении: Поделиться или ⋮ → Печать → выберите нужный "
+                        + "принтер из списка.\n\n"
+                        + "3.  Принтеры в той же Wi-Fi/LAN сети находятся автоматически "
+                        + "(mDNS/AirPrint/IPP Everywhere); ручной адрес можно указать кнопкой "
+                        + "«Добавить принтер».\n\n"
+                        + "Raccoon сам превращает документ в понятный принтеру формат: PDF (если "
+                        + "принтер его принимает), Apple Raster (URF) или PWG Raster, и отправляет "
+                        + "его по IPP.")
+                .setPositiveButton("Открыть настройки печати", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        openSystemPrintSettings();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void showSupportedDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Что поддерживается")
+                .setMessage("•  Документы PDF (включая многостраничные) и изображения "
+                        + "JPG / PNG / WebP / BMP.\n"
+                        + "•  Автопоиск принтеров в Wi-Fi/LAN сети (mDNS/AirPrint) и сканирование "
+                        + "подсети.\n"
+                        + "•  Форматы печати: PDF напрямую, Apple Raster (URF) и PWG Raster "
+                        + "(IPP Everywhere).\n"
+                        + "•  Бумага, копии, цвет, двусторонняя печать, разрешение 300/600 dpi и "
+                        + "диапазон страниц — если принтер это поддерживает.\n"
+                        + "•  В «Параметрах печати» можно выбрать только чётные или только "
+                        + "нечётные страницы.\n"
+                        + "•  Ручная двусторонняя печать для принтеров без автодуплекса: Raccoon "
+                        + "печатает чётные страницы, просит перевернуть листы в уведомлении и "
+                        + "печатает нечётные.\n"
+                        + "•  Цвет сохраняется при печати PDF и в цветном PWG Raster; URF печатает "
+                        + "в оттенках серого.\n"
+                        + "•  Автоматическая проверка обновлений раз в сутки.")
+                .setPositiveButton("Понятно", null)
+                .show();
     }
 
     // ---------------------------------------------------------------------
     // Connection check / test page
     // ---------------------------------------------------------------------
 
-    private void checkConnection() {
-        if (busy || !saveFromFields(false)) {
+    private void checkPrinter(final PrinterEndpoint endpoint) {
+        if (busy || endpoint == null || endpoint.host == null || endpoint.host.isEmpty()) {
             return;
         }
         final SharedPreferences prefs = Prefs.get(this);
-        PrinterEndpoint manual = Prefs.getManualPrinter(prefs);
-        startBusy("Проверка связи с принтером "
-                + Prefs.authority(manual.host, manual.port) + "…");
+        final String id = endpoint.id;
+        final String host = endpoint.host;
+        final int port = endpoint.port;
+        final String path = endpoint.path;
+        final String displayName = endpoint.name == null || endpoint.name.trim().isEmpty()
+                ? host : endpoint.name.trim();
+        startBusy("Проверка связи с «" + displayName + "» ("
+                + Prefs.authority(host, port) + ")…");
 
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                IppClient.PrinterStatus st = IppClient.getPrinterStatus(
-                        manual.host, manual.port, manual.path);
+                IppClient.PrinterStatus st = IppClient.getPrinterStatus(host, port, path);
+                PrinterEndpoint target = Prefs.findById(prefs, id);
+                if (target == null) {
+                    target = endpoint;
+                }
+                target.host = host;
+                target.port = port;
+                target.path = path;
+                target.applyStatus(st);
                 if (st.ok) {
-                    manual.applyStatus(st);
-                    Prefs.updatePrinter(prefs, manual);
+                    Prefs.updatePrinter(prefs, target);
                 }
                 final boolean ok = st.ok;
                 final String text;
                 if (st.ok) {
-                    StringBuilder sb = new StringBuilder("✓ Связь с принтером есть.");
+                    StringBuilder sb = new StringBuilder("✓ Связь с принтером «"
+                            + displayName + "» есть.");
                     if (!st.model.isEmpty()) {
                         sb.append("\nМодель: ").append(st.model);
                     }
@@ -306,11 +442,8 @@ public class SettingsActivity extends Activity {
                     if (st.queuedJobs >= 0) {
                         sb.append("\nЗаданий в очереди: ").append(st.queuedJobs);
                     }
-                    sb.append("\nФормат печати: ").append(manual.formatDescription());
-                    sb.append("\n").append(manual.describeCapabilities());
-                    if (st.formats.isEmpty()) {
-                        sb.append("\nФорматы: ").append(manual.describeSupportedFormats());
-                    }
+                    sb.append("\nФормат печати: ").append(target.formatDescription());
+                    sb.append("\n").append(target.describeCapabilities());
                     text = sb.toString();
                 } else {
                     text = "✗ " + st.error;
@@ -320,27 +453,25 @@ public class SettingsActivity extends Activity {
                     public void run() {
                         endBusy();
                         showStatus(text, !ok);
-                        refreshDiscoveredList();
+                        refreshPrinterList();
                     }
                 });
             }
         });
     }
 
-    private void sendTestPage() {
-        if (busy || !saveFromFields(false)) {
+    private void testPrinter(final PrinterEndpoint endpoint) {
+        if (busy || endpoint == null || endpoint.host == null || endpoint.host.isEmpty()) {
             return;
         }
         final SharedPreferences prefs = Prefs.get(this);
-        final PrinterEndpoint manual = Prefs.getManualPrinter(prefs);
-        final String host = manual.host;
-        final int port = manual.port;
-        final String path = manual.path;
-        if (host == null || host.isEmpty()) {
-            showStatus("Укажите IP-адрес принтера.", true);
-            return;
-        }
-        startBusy("Проверяем принтер…");
+        final String id = endpoint.id;
+        final String host = endpoint.host;
+        final int port = endpoint.port;
+        final String path = endpoint.path;
+        final String displayName = endpoint.name == null || endpoint.name.trim().isEmpty()
+                ? host : endpoint.name.trim();
+        startBusy("Проверяем принтер «" + displayName + "»…");
 
         executor.execute(new Runnable() {
             @Override
@@ -348,27 +479,36 @@ public class SettingsActivity extends Activity {
                 File testFile = null;
                 File jpeg = null;
                 try {
+                    PrinterEndpoint target = Prefs.findById(prefs, id);
+                    if (target == null) {
+                        target = endpoint;
+                    }
+                    target.host = host;
+                    target.port = port;
+                    target.path = path;
                     IppClient.PrinterStatus st =
                             IppClient.getPrinterStatus(host, port, path, 5000, 8000);
                     if (st.ok) {
-                        manual.applyStatus(st);
-                        Prefs.updatePrinter(prefs, manual);
+                        target.applyStatus(st);
+                        Prefs.updatePrinter(prefs, target);
                     }
-                    final String format = manual.chooseFormat();
+                    final String format = target.chooseFormat();
                     if (format == null) {
                         finishTestError("✗ Принтер не поддерживает PDF, Apple Raster (URF/W8) "
                                 + "или PWG Raster.\nПоддерживаемые форматы: "
-                                + manual.describeSupportedFormats());
+                                + target.describeSupportedFormats());
                         return;
                     }
+                    final String formatDescription = target.formatDescription();
                     postUi(new Runnable() {
                         @Override
                         public void run() {
-                            showStatus("Готовим тестовую страницу (" + manual.formatDescription() + ")…", false);
+                            showStatus("Готовим тестовую страницу (" + formatDescription + ")…", false);
                         }
                     });
 
-                    Bitmap bitmap = buildTestPageBitmap(manual);
+                    final PrinterEndpoint targetForPage = target;
+                    Bitmap bitmap = buildTestPageBitmap(targetForPage);
                     String media = MediaProfiles.a4().keyword;
                     try {
                         String ext = PrinterEndpoint.FORMAT_PDF.equals(format) ? ".pdf"
@@ -387,7 +527,7 @@ public class SettingsActivity extends Activity {
                                     a4.widthPt, a4.heightPt, testFile);
                         } else {
                             int dpi = PrinterEndpoint.FORMAT_PWG.equals(format)
-                                    ? manual.pwgDpi() : manual.urfDpi();
+                                    ? target.pwgDpi() : target.urfDpi();
                             MediaProfiles.Profile a4 = MediaProfiles.a4();
                             try (OutputStream out = new BufferedOutputStream(
                                     new FileOutputStream(testFile), 1 << 16)) {
@@ -396,7 +536,7 @@ public class SettingsActivity extends Activity {
                                     PwgRasterEncoder.writePage(out, bitmap, false,
                                             MediaProfiles.widthPx(a4, dpi),
                                             MediaProfiles.heightPx(a4, dpi),
-                                            dpi, manual.pwgType(), a4.keyword,
+                                            dpi, target.pwgType(), a4.keyword,
                                             a4.widthPt, a4.heightPt, 1);
                                 } else {
                                     UrfEncoder.writeDocumentHeader(out, 1);
@@ -423,14 +563,14 @@ public class SettingsActivity extends Activity {
                     });
 
                     int dpiForIpp = PrinterEndpoint.FORMAT_PWG.equals(format)
-                            ? manual.pwgDpi() : manual.urfDpi();
+                            ? target.pwgDpi() : target.urfDpi();
                     IppClient.Result result = IppClient.sendPrintJob(host, port, path, testFile,
                             format, media, "Raccoon Test Page", "Raccoon", 1, dpiForIpp);
                     final String text;
                     final boolean error;
                     if (result.ok) {
                         text = "✓ Тестовая страница отправлена (задание принтера №" + result.jobId
-                                + ").\nФормат: " + manual.formatDescription()
+                                + ").\nФормат: " + target.formatDescription()
                                 + "\nПринтер должен напечатать лист в течение примерно 30 секунд.";
                         error = false;
                     } else {
@@ -442,7 +582,7 @@ public class SettingsActivity extends Activity {
                         public void run() {
                             endBusy();
                             showStatus(text, error);
-                            refreshDiscoveredList();
+                            refreshPrinterList();
                         }
                     });
                 } catch (OutOfMemoryError e) {
@@ -473,6 +613,7 @@ public class SettingsActivity extends Activity {
             public void run() {
                 endBusy();
                 showStatus(text, true);
+                refreshPrinterList();
             }
         });
     }
@@ -508,7 +649,7 @@ public class SettingsActivity extends Activity {
                         scanFound.put(ep.id, ep);
                         Prefs.upsertPrinter(Prefs.get(SettingsActivity.this), ep);
                         showStatus("Поиск… найдено: " + scanFound.size(), false);
-                        refreshDiscoveredList();
+                        refreshPrinterList();
                     }
                 });
             }
@@ -567,7 +708,7 @@ public class SettingsActivity extends Activity {
         mainHandler.removeCallbacks(scanMdnsTimeout);
         stopScanBrowser();
         endBusy();
-        refreshDiscoveredList();
+        refreshPrinterList();
         if (scanFound.isEmpty()) {
             showStatus("Принтеры в сети не найдены.\nПроверьте, что телефон и принтер подключены "
                     + "к одной Wi-Fi сети, принтер включён и поддерживает IPP/AirPrint.", true);
@@ -586,31 +727,131 @@ public class SettingsActivity extends Activity {
         showStatus(sb.toString(), false);
     }
 
-    private void refreshDiscoveredList() {
-        if (discoveredView == null) {
+    /**
+     * Rebuilds the printer list shown on the main screen: the manually added
+     * printer (if configured) plus every printer discovered on the LAN. Each
+     * row offers a connection check, a test page and edit/remove actions.
+     */
+    private void refreshPrinterList() {
+        if (printerList == null || statusView == null) {
             return;
         }
-        List<PrinterEndpoint> discovered = Prefs.getDiscoveredPrinters(Prefs.get(this));
-        if (discovered.isEmpty()) {
-            discoveredView.setText("Найденные в сети принтеры появятся здесь и в меню печати Android. "
-                    + "Нажмите «Поиск в сети» или просто откройте меню печати.");
-            return;
-        }
-        StringBuilder sb = new StringBuilder("Найденные принтеры (" + discovered.size() + "):\n");
-        for (PrinterEndpoint ep : discovered) {
-            sb.append("• ").append(ep.name);
+        SharedPreferences prefs = Prefs.get(this);
+        List<PrinterEndpoint> all = Prefs.getPrinters(prefs);
+        printerList.removeAllViews();
+        int shown = 0;
+        for (final PrinterEndpoint ep : all) {
+            if (ep == null || ep.host == null || ep.host.trim().isEmpty()) {
+                continue;
+            }
+            final boolean manual = PrinterEndpoint.MANUAL_ID.equals(ep.id);
+            if (manual && !Prefs.isManualConfigured(prefs)) {
+                continue;
+            }
+            View row = LayoutInflater.from(this).inflate(R.layout.item_printer, printerList, false);
+            TextView nameView = row.findViewById(R.id.item_name);
+            TextView badgeView = row.findViewById(R.id.item_badge);
+            TextView addressView = row.findViewById(R.id.item_address);
+            TextView infoView = row.findViewById(R.id.item_info);
+            Button checkButton = row.findViewById(R.id.btn_item_check);
+            Button testButton = row.findViewById(R.id.btn_item_test);
+            Button actionButton = row.findViewById(R.id.btn_item_action);
+
+            String displayName = ep.name == null || ep.name.trim().isEmpty()
+                    ? ep.host : ep.name.trim();
+            nameView.setText(displayName);
+            badgeView.setText(manual ? "вручную" : (ep.reachable ? "в сети" : "не в сети"));
+            badgeView.setTextColor(manual ? 0xFF2563EB
+                    : (ep.reachable ? 0xFF0F766E : 0xFFB91C1C));
+            addressView.setText(Prefs.authority(ep.host, ep.port) + ep.path);
+
+            StringBuilder info = new StringBuilder();
             if (ep.model != null && !ep.model.trim().isEmpty()
-                    && !ep.model.trim().equalsIgnoreCase(ep.name == null ? "" : ep.name.trim())) {
-                sb.append(" — ").append(ep.model.trim());
+                    && !ep.model.trim().equalsIgnoreCase(displayName)) {
+                info.append("Модель: ").append(ep.model.trim()).append("\n");
             }
-            sb.append("\n  ").append(Prefs.authority(ep.host, ep.port)).append(ep.path)
-                    .append(" · ").append(ep.formatDescription());
-            if (!ep.reachable) {
-                sb.append(" · не в сети");
+            info.append("Формат: ").append(ep.formatDescription());
+            info.append(" · ").append(ep.supportsColorOutput() ? "цвет" : "ч/б");
+            info.append(" · ").append(ep.supportsDuplex()
+                    ? "автодуплекс" : "ручной дуплекс");
+            if (!manual && ep.source != null && !ep.source.trim().isEmpty()) {
+                info.append("\nИсточник: ")
+                        .append(PrinterEndpoint.SOURCE_SCAN.equals(ep.source)
+                                ? "сканирование сети" : "mDNS/AirPrint");
             }
-            sb.append("\n");
+            infoView.setText(info.toString());
+
+            checkButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    checkPrinter(ep);
+                }
+            });
+            testButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    testPrinter(ep);
+                }
+            });
+            if (manual) {
+                actionButton.setText("Изменить");
+                actionButton.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showAddPrinterDialog();
+                    }
+                });
+            } else {
+                actionButton.setText("Удалить");
+                actionButton.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmRemovePrinter(ep);
+                    }
+                });
+            }
+            printerList.addView(row);
+            shown++;
         }
-        discoveredView.setText(sb.toString().trim());
+        emptyView.setVisibility(shown == 0 ? View.VISIBLE : View.GONE);
+        if (busy) {
+            setViewTreeEnabled(printerList, false);
+        }
+    }
+
+    private void confirmRemovePrinter(final PrinterEndpoint ep) {
+        if (busy) {
+            return;
+        }
+        String name = ep.name == null || ep.name.trim().isEmpty() ? ep.host : ep.name.trim();
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить принтер?")
+                .setMessage("«" + name + "» (" + Prefs.authority(ep.host, ep.port) + ep.path
+                        + ") будет убран из списка и из меню печати Android. "
+                        + "Найти его снова можно кнопкой «Найти принтеры».")
+                .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Prefs.removePrinter(Prefs.get(SettingsActivity.this), ep.id);
+                        showStatus("Принтер «" + name + "» удалён из списка.", false);
+                        refreshPrinterList();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private static void setViewTreeEnabled(View view, boolean enabled) {
+        if (view == null) {
+            return;
+        }
+        view.setEnabled(enabled);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                setViewTreeEnabled(group.getChildAt(i), enabled);
+            }
+        }
     }
 
     private void openSystemPrintSettings() {
@@ -707,7 +948,7 @@ public class SettingsActivity extends Activity {
         // Footer
         p.setColor(0xFF64748B);
         p.setTextSize(30);
-        c.drawText("Raccoon Print Service 2.2  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
+        c.drawText("Raccoon Print Service 2.3  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
         return bitmap;
     }
 
@@ -1021,11 +1262,18 @@ public class SettingsActivity extends Activity {
     }
 
     private void setButtonsEnabled(boolean enabled) {
-        saveButton.setEnabled(enabled);
-        checkButton.setEnabled(enabled);
-        testButton.setEnabled(enabled);
-        scanButton.setEnabled(enabled);
-        printSettingsButton.setEnabled(enabled);
+        if (scanButton != null) {
+            scanButton.setEnabled(enabled);
+        }
+        if (addPrinterButton != null) {
+            addPrinterButton.setEnabled(enabled);
+        }
+        if (printOptionsButton != null) {
+            printOptionsButton.setEnabled(enabled);
+        }
+        if (printerList != null) {
+            setViewTreeEnabled(printerList, enabled);
+        }
     }
 
     private void showStatus(String text, boolean error) {
