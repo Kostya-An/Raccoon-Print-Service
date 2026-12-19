@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.raccoon.printservice"
-    android:versionCode="5"
-    android:versionName="2.3">
+    android:versionCode="6"
+    android:versionName="2.4">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:allowBackup="false"
@@ -58,7 +59,11 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:label="Двусторонняя печать"
-            android:theme="@style/RaccoonDialogTheme" />
+            android:launchMode="singleTask"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:theme="@style/RaccoonDialogTheme"
+            android:turnScreenOn="true" />
     </application>
 
 </manifest>

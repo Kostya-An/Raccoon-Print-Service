@@ -29,6 +29,7 @@ public final class Prefs {
     public static final String KEY_PRINTERS = "printers_json";
     public static final String KEY_UPDATE_LAST_CHECK = "update_last_check_ms";
     public static final String KEY_PAGE_PARITY = "page_parity";
+    public static final String KEY_PRINT_OPTIONS_NOTIFIED = "print_options_notified";
 
     public static final int PARITY_ALL = 0;
     public static final int PARITY_ODD = 1;
@@ -69,6 +70,14 @@ public final class Prefs {
             parity = PARITY_ALL;
         }
         prefs.edit().putInt(KEY_PAGE_PARITY, parity).apply();
+    }
+
+    public static boolean isPrintOptionsParityNotified(SharedPreferences prefs) {
+        return prefs.getBoolean(KEY_PRINT_OPTIONS_NOTIFIED, false);
+    }
+
+    public static void setPrintOptionsParityNotified(SharedPreferences prefs) {
+        prefs.edit().putBoolean(KEY_PRINT_OPTIONS_NOTIFIED, true).apply();
     }
 
     /**

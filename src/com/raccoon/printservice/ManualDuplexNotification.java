@@ -13,6 +13,12 @@ import android.util.Log;
  * Posted between the two passes of manual duplex printing: the first pass
  * prints even pages, then this notification asks the user to flip the printed
  * stack and confirm before the odd pages are sent.
+ *
+ * <p>When the print service is in the foreground (an active print job), the
+ * notification is also posted as a full-screen intent: if the phone screen is
+ * off or the user left the print dialog, Android wakes the screen and shows
+ * the confirmation dialog directly. If that cannot be done (permission
+ * revoked or screen locked), we fall back to a plain heads-up notification.
  */
 final class ManualDuplexNotification {
 
@@ -37,6 +43,7 @@ final class ManualDuplexNotification {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
                     "Ручная двусторонняя печать", NotificationManager.IMPORTANCE_HIGH);
             channel.setDescription("Подсказки перевернуть листы между двумя проходами печати");
+            channel.setBypassDnd(false);
             manager.createNotificationChannel(channel);
         }
 
@@ -86,12 +93,29 @@ final class ManualDuplexNotification {
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(false)
+                .setCategory(Notification.CATEGORY_CALL)
                 .setPriority(Notification.PRIORITY_HIGH)
                 .addAction(android.R.drawable.ic_media_play, "Продолжить", continuePending)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отмена", cancelPending);
 
+        // Try to show it as a full-screen intent so the dialog wakes up even if
+        // the user is away from the print dialog. Requires USE_FULL_SCREEN_INTENT
+        // on API 34+; when it is not granted we keep the plain notification.
+        if (Build.VERSION.SDK_INT >= 21 && Build.VERSION.SDK_INT < 34
+                || Build.VERSION.SDK_INT >= 34 && app.checkSelfPermission(
+                        android.Manifest.permission.USE_FULL_SCREEN_INTENT)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try {
+                builder.setFullScreenIntent(contentIntent, true);
+            } catch (Exception ignored) {
+                // Older platforms or OEM quirks: fall through to the plain
+                // notification below.
+            }
+        }
+
         try {
             manager.notify(notificationId(token), builder.build());
+            Log.i(TAG, "manual duplex notification posted for token " + token);
         } catch (SecurityException e) {
             Log.w(TAG, "cannot post manual duplex notification", e);
         }

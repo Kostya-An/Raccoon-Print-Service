@@ -136,6 +136,8 @@ public class SettingsActivity extends Activity {
 
         refreshPrinterList();
 
+        maybeShowFirstRunPrintOptionsHint();
+
         scanButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -345,6 +347,39 @@ public class SettingsActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    /**
+     * First-launch hint: the system print dialog has no page-parity options, so
+     * tell the user where to find them instead of leaving them searching for
+     * the missing setting inside the Android dialog.
+     */
+    private void maybeShowFirstRunPrintOptionsHint() {
+        SharedPreferences prefs = Prefs.get(this);
+        if (Prefs.isPrintOptionsParityNotified(prefs)) {
+            return;
+        }
+        Prefs.setPrintOptionsParityNotified(prefs);
+        new AlertDialog.Builder(this)
+                .setTitle("Где выбрать чётные / нечётные страницы?")
+                .setMessage("В системном диалоге печати Android нет опций «чётные / нечётные "
+                        + "страницы» — это ограничение самой Android.\n\n"
+                        + "Raccoon добавляет их в «Параметрах печати» (кнопка ниже списка "
+                        + "принтеров):\n• Все страницы (по умолчанию)\n• Только нечётные (1, 3, 5…)\n"
+                        + "• Только чётные (2, 4, 6…)\n\n"
+                        + "Этот диалог покажется один раз. Дальше опции можно поменять в любой "
+                        + "момент кнопкой «Параметры печати».\n\n"
+                        + "Ручная двусторонняя печать для принтеров без автодуплекса: выберите "
+                        + "«Двусторонняя печать» в системном диалоге — Raccoon напечатает чётные "
+                        + "страницы, попросит перевернуть стопку и напечатает нечётные.")
+                .setPositiveButton("Параметры печати", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showPrintOptionsDialog();
+                    }
+                })
+                .setNegativeButton("Понятно", null)
                 .show();
     }
 

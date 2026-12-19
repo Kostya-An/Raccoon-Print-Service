@@ -1,5 +1,9 @@
 package com.raccoon.printservice;
 
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -24,6 +28,23 @@ public final class ManualDuplexGate {
     }
 
     private ManualDuplexGate() {
+    }
+
+    /**
+     * True when the user is allowed to see full-screen notifications, so the
+     * caller can warn that the confirmation dialog will wake the screen.
+     */
+    public static boolean canUseFullScreenIntents(Context context) {
+        if (Build.VERSION.SDK_INT < 34 || context == null) {
+            return true;
+        }
+        try {
+            return context.checkSelfPermission(
+                    android.Manifest.permission.USE_FULL_SCREEN_INTENT)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public static String create() {

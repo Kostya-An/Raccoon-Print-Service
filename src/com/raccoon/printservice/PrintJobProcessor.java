@@ -228,8 +228,15 @@ final class PrintJobProcessor implements Runnable {
             // Printers without automatic duplex still get the duplex choice:
             // print even pages first, ask the user to flip the stack, then
             // print odd pages (manual two-pass duplex).
+            // If a parity filter is active, we cannot do manual duplex because
+            // we would need both even and odd pages in the document.
             boolean manualDuplex = duplexRequested && !hardwareDuplex
                     && settings.pageParity == Prefs.PARITY_ALL;
+            if (duplexRequested && !manualDuplex && settings.pageParity != Prefs.PARITY_ALL) {
+                status("Двусторонняя печать с фильтром чётности недоступна. "
+                        + "Выберите «Все страницы» в параметрах печати Raccoon.");
+                progress(0.3f);
+            }
             if (manualDuplex) {
                 int evenCount = countSelectedPages(input, pdfDocument, ranges, Prefs.PARITY_EVEN);
                 int oddCount = countSelectedPages(input, pdfDocument, ranges, Prefs.PARITY_ODD);
@@ -290,7 +297,13 @@ final class PrintJobProcessor implements Runnable {
                 boolean shortEdge = settings.duplexMode == PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
                 try {
                     ManualDuplexNotification.show(service, token, shortEdge);
-                    status("Чётные страницы напечатаны. Переверните листы и нажмите «Продолжить» в уведомлении.");
+                    if (ManualDuplexGate.canUseFullScreenIntents(service)) {
+                        status("Чётные страницы напечатаны. На экране появится запрос: "
+                                + "переверните листы и нажмите «Продолжить».");
+                    } else {
+                        status("Чётные страницы напечатаны. Переверните листы и нажмите "
+                                + "«Продолжить» в уведомлении Raccoon.");
+                    }
                     progress(0.6f);
                     int gateResult = waitForDuplexConfirmation(token);
                     if (cancelled() || gateResult == ManualDuplexGate.RESULT_CANCELLED) {
