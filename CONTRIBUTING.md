@@ -32,7 +32,7 @@ APK появится в корне проекта: `RaccoonPrintService.apk`.
 ## Pull Request
 
 - Один PR — одна логическая задача.
-- Обновляйте `CHANGELOG.md` (раздел `Unreleased`) и при необходимости `README.md`.
+- Обновляйте `CHANGELOG.md` (раздел `Unreleased`) и при необходимости `README.md` / `DEVELOPMENT.md`.
 - Приложите логи `adb logcat -s RaccoonPrint RaccoonDiscovery RaccoonMdns RaccoonSettings`, если что-то не работает.
 
 ## Локальные файлы

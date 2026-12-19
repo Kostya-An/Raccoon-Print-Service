@@ -49,7 +49,7 @@ jobs:
           if (-not $env:KEY_ALIAS) { $missing += "RACCOON_KEY_ALIAS" }
           if (-not $env:KEYSTORE_PASS) { $missing += "RACCOON_KEYSTORE_PASS" }
           if ($missing.Count -gt 0) {
-            throw "Не настроены secrets для подписи релиза: $($missing -join ', '). Создайте постоянный release-keystore и добавьте secrets (README -> «Подпись release-сборки»)."
+            throw "Не настроены secrets для подписи релиза: $($missing -join ', '). Создайте постоянный release-keystore и добавьте secrets (DEVELOPMENT.md -> «Подпись release-сборки»)."
           }
           try {
             [void][Convert]::FromBase64String($env:KEYSTORE_B64)
