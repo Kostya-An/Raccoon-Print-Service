@@ -14,10 +14,9 @@ import java.util.Locale;
  * <p>Wire format follows PWG 5102.4 / CUPS {@code raster-stream.c}: the file
  * starts with the {@code "RaS2"} sync word, every page has a 1796-byte
  * big-endian page header and compressed scanlines using modified PackBits
- * with a row repeat counter.  The implementation emits 8-bit grayscale
- * ({@code sgray_8} / {@code black_8}) or grayscale placed into
- * {@code srgb_8}, which every PWG printer accepting one of those types can
- * consume.</p>
+ * with a row repeat counter.  Supported raster types: {@code sgray_8} and
+ * {@code black_8} (grayscale) and {@code srgb_8} (24-bit RGB when colour
+ * output is requested, or grayscale packed into RGB otherwise).</p>
  */
 public final class PwgRasterEncoder {
 
@@ -35,6 +34,19 @@ public final class PwgRasterEncoder {
     }
 
     /**
+     * Encodes one page with colour output enabled (use for test pages).
+     *
+     * @see #writePage(OutputStream, Bitmap, boolean, int, int, int, String, String, double, double, int, boolean)
+     */
+    public static void writePage(OutputStream out, Bitmap bitmap, boolean rotateClockwise,
+                                 int targetW, int targetH, int dpi, String rasterType,
+                                 String pageSizeName, double pageWidthPt, double pageHeightPt,
+                                 int totalPages) throws IOException {
+        writePage(out, bitmap, rotateClockwise, targetW, targetH, dpi, rasterType,
+                pageSizeName, pageWidthPt, pageHeightPt, totalPages, true);
+    }
+
+    /**
      * Encodes one page.
      *
      * @param bitmap          page content rendered at ~300 dpi
@@ -47,11 +59,28 @@ public final class PwgRasterEncoder {
      * @param pageWidthPt     page width in points (for the page header)
      * @param pageHeightPt    page height in points
      * @param totalPages      total pages in the document (cupsInteger[0])
+     * @param colorOutput     for {@code srgb_8}: true = real RGB from the bitmap,
+     *                        false = grayscale packed into RGB (monochrome request)
      */
     public static void writePage(OutputStream out, Bitmap bitmap, boolean rotateClockwise,
                                  int targetW, int targetH, int dpi, String rasterType,
                                  String pageSizeName, double pageWidthPt, double pageHeightPt,
-                                 int totalPages) throws IOException {
+                                 int totalPages, boolean colorOutput) throws IOException {
+        writePage(out, bitmap, rotateClockwise, targetW, targetH, dpi, rasterType,
+                pageSizeName, pageWidthPt, pageHeightPt, totalPages, colorOutput, "one-sided");
+    }
+
+    /**
+     * Encodes one page with an explicit IPP {@code sides} value
+     * ({@code one-sided}, {@code two-sided-long-edge}, {@code two-sided-short-edge});
+     * duplex and tumble flags are reflected in the PWG page header.
+     *
+     * @see #writePage(OutputStream, Bitmap, boolean, int, int, int, String, String, double, double, int, boolean)
+     */
+    public static void writePage(OutputStream out, Bitmap bitmap, boolean rotateClockwise,
+                                 int targetW, int targetH, int dpi, String rasterType,
+                                 String pageSizeName, double pageWidthPt, double pageHeightPt,
+                                 int totalPages, boolean colorOutput, String sides) throws IOException {
         final int srcW = bitmap.getWidth();
         final int srcH = bitmap.getHeight();
         if (srcW <= 0 || srcH <= 0) {
@@ -76,10 +105,11 @@ public final class PwgRasterEncoder {
             colorSpace = CUPS_CSPACE_SW;
             invertForK = false;
         }
+        final boolean rgb = bpp == 3 && colorOutput;
         final byte whiteByte = invertForK ? (byte) 0x00 : (byte) 0xFF;
 
         writePageHeader(out, targetW, targetH, dpi, bpp, colorSpace,
-                pageSizeName, pageWidthPt, pageHeightPt, totalPages);
+                pageSizeName, pageWidthPt, pageHeightPt, totalPages, sides);
 
         // Content area in the not-yet-rotated orientation.
         final int contentWsrc = rotateClockwise ? srcH : srcW;
@@ -116,61 +146,60 @@ public final class PwgRasterEncoder {
                         cachedSy = sy;
                     }
                     for (int x = 0; x < contentW; x++) {
-                        int g = gray(rows[xMap[x]]);
-                        if (invertForK) {
-                            g = 255 - g;
-                        }
-                        int offset = (offX + x) * bpp;
-                        if (bpp == 1) {
-                            line[offset] = (byte) g;
-                        } else {
-                            line[offset] = (byte) g;
-                            line[offset + 1] = (byte) g;
-                            line[offset + 2] = (byte) g;
-                        }
+                        writePixel(line, (offX + x) * bpp, bpp, rgb,
+                                rows[xMap[x]], invertForK);
                     }
                 }
                 sink.offer();
             }
         } else {
-            // Landscape content rotated 90 degrees clockwise into portrait orientation.
-            final byte[][] rot = new byte[srcW][srcH];
-            for (int sy = 0; sy < srcH; sy++) {
-                bitmap.getPixels(rows, 0, srcW, 0, sy, srcW, 1);
-                int rx = srcH - 1 - sy;
-                for (int x = 0; x < srcW; x++) {
-                    rot[x][rx] = (byte) gray(rows[x]);
-                }
-            }
+            // Landscape content rotated 90 degrees clockwise into portrait orientation:
+            // target pixel (x, y) = source pixel (column = y-mapped, row = srcH-1-x-mapped).
             final int[] xMap = new int[contentW];
             for (int x = 0; x < contentW; x++) {
                 xMap[x] = (int) ((long) x * srcH / contentW);
             }
+            final int[] column = new int[srcH];
+            int cachedOx = -1;
             for (int y = 0; y < targetH; y++) {
                 byte[] line = sink.current();
                 Arrays.fill(line, whiteByte);
                 if (y >= offY && y < offY + contentH) {
-                    int ry = (int) ((long) (y - offY) * srcW / contentH);
-                    byte[] rotRow = rot[ry];
+                    int ox = (int) ((long) (y - offY) * srcW / contentH);
+                    if (ox != cachedOx) {
+                        bitmap.getPixels(column, 0, 1, ox, 0, 1, srcH);
+                        cachedOx = ox;
+                    }
                     for (int x = 0; x < contentW; x++) {
-                        int g = rotRow[xMap[x]] & 0xFF;
-                        if (invertForK) {
-                            g = 255 - g;
-                        }
-                        int offset = (offX + x) * bpp;
-                        if (bpp == 1) {
-                            line[offset] = (byte) g;
-                        } else {
-                            line[offset] = (byte) g;
-                            line[offset + 1] = (byte) g;
-                            line[offset + 2] = (byte) g;
-                        }
+                        int sy = srcH - 1 - xMap[x];
+                        writePixel(line, (offX + x) * bpp, bpp, rgb,
+                                column[sy], invertForK);
                     }
                 }
                 sink.offer();
             }
         }
         sink.finish();
+    }
+
+    private static void writePixel(byte[] line, int offset, int bpp, boolean rgb,
+                                   int argb, boolean invertForK) {
+        if (bpp == 1) {
+            int g = gray(argb);
+            if (invertForK) {
+                g = 255 - g;
+            }
+            line[offset] = (byte) g;
+        } else if (rgb) {
+            line[offset] = (byte) ((argb >> 16) & 0xFF);
+            line[offset + 1] = (byte) ((argb >> 8) & 0xFF);
+            line[offset + 2] = (byte) (argb & 0xFF);
+        } else {
+            int g = gray(argb);
+            line[offset] = (byte) g;
+            line[offset + 1] = (byte) g;
+            line[offset + 2] = (byte) g;
+        }
     }
 
     private static int gray(int argb) {
@@ -183,18 +212,29 @@ public final class PwgRasterEncoder {
     private static void writePageHeader(OutputStream out, int width, int height, int dpi,
                                         int bpp, int colorSpace, String pageSizeName,
                                         double pageWidthPt, double pageHeightPt,
-                                        int totalPages) throws IOException {
+                                        int totalPages, String sides) throws IOException {
         byte[] h = new byte[HEADER_SIZE];
         putAscii(h, 0, "PwgRaster");
         putAscii(h, 64, "white");
         // 128 MediaType, 192 OutputType stay empty.
 
+        boolean duplex = false;
+        boolean tumble = false;
+        if (sides != null) {
+            String s = sides.trim().toLowerCase(Locale.ROOT);
+            if (s.equals("two-sided-long-edge") || s.equals("two-sided")) {
+                duplex = true;
+            } else if (s.equals("two-sided-short-edge")) {
+                duplex = true;
+                tumble = true;
+            }
+        }
         int pageW = (int) Math.max(1, Math.round(pageWidthPt));
         int pageH = (int) Math.max(1, Math.round(pageHeightPt));
         int bytesPerLine = width * bpp;
 
         putInt(h, 268, 0);               // CutMedia
-        putInt(h, 272, 0);               // Duplex = simplex
+        putInt(h, 272, duplex ? 1 : 0);  // Duplex
         putInt(h, 276, dpi);             // HWResolution[0]
         putInt(h, 280, dpi);             // HWResolution[1]
         putInt(h, 284, 0);               // ImagingBoundingBox[0]
@@ -205,6 +245,7 @@ public final class PwgRasterEncoder {
         putInt(h, 344, 0);               // Orientation: portrait
         putInt(h, 352, pageW);           // PageSize[0]
         putInt(h, 356, pageH);           // PageSize[1]
+        putInt(h, 368, tumble ? 1 : 0);  // Tumble (short-edge duplex)
 
         putInt(h, 372, width);           // cupsWidth
         putInt(h, 376, height);          // cupsHeight
@@ -314,10 +355,6 @@ public final class PwgRasterEncoder {
         private byte[] pending;
         private byte[] current;
         private int repeat;
-
-        RowSink(OutputStream out, int lineBytes) {
-            this(out, lineBytes, 1);
-        }
 
         RowSink(OutputStream out, int lineBytes, int bpp) {
             this.out = out;

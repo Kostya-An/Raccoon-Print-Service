@@ -5,14 +5,19 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.pdf.PdfRenderer;
 import android.media.ExifInterface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
 import android.print.PrintJobId;
 import android.print.PrintJobInfo;
 import android.printservice.PrintDocument;
@@ -26,6 +31,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 
@@ -33,9 +40,11 @@ import java.util.concurrent.CountDownLatch;
  * Background worker for one queued Android print job.
  *
  * <p>Resolves the selected Android printer to a {@link PrinterEndpoint},
- * chooses the best format the device understands (PDF passthrough, Apple
- * Raster / URF or PWG Raster), rasterises the document when needed and
- * uploads the result over IPP.</p>
+ * reads the job options chosen in the system print dialog (paper size,
+ * copies, duplex, colour mode, resolution, page ranges), chooses the best
+ * format the device understands (PDF passthrough, Apple Raster / URF or PWG
+ * Raster), rasterises the document when needed and uploads the result over
+ * IPP.</p>
  *
  * <p>All {@link PrintJob} / {@link PrintDocument} methods must be called on the
  * Android main thread, so every call into the framework is bounced through
@@ -45,13 +54,24 @@ final class PrintJobProcessor implements Runnable {
 
     private static final String TAG = "RaccoonPrint";
     private static final int SOURCE_DPI = 300;
-    /** A4 at 300 dpi in portrait orientation; source canvas for images. */
-    private static final int PAGE_LONG_300 = 3508;
-    private static final int PAGE_SHORT_300 = 2480;
     private static final long MAX_SOURCE_PIXELS = 16_000_000L;
+    private static final int MAX_COPIES = 999;
 
     private interface MainAction {
         void run();
+    }
+
+    /** Options selected by the user in Android's print dialog. */
+    private static final class JobSettings {
+        int copies = 1;
+        int colorMode = PrintAttributes.COLOR_MODE_MONOCHROME;
+        int duplexMode = 0;
+        String mediaId = "";
+        int mediaWidthMils;
+        int mediaHeightMils;
+        int resolutionH;
+        int resolutionV;
+        List<PageRange> pageRanges;
     }
 
     private final RaccoonPrintService service;
@@ -173,34 +193,64 @@ final class PrintJobProcessor implements Runnable {
                 return;
             }
 
-            boolean pdfDocument = isPdf(input);
-            File sendFile;
-            String media;
+            JobSettings settings = readJobSettings();
+            MediaProfiles.Profile paper = resolvePaper(endpoint, settings);
+            String sides = resolveSides(endpoint, settings);
+            boolean colorRequested = settings.colorMode == PrintAttributes.COLOR_MODE_COLOR;
+            boolean pdfFormat = PrinterEndpoint.FORMAT_PDF.equals(format);
+            boolean pwgFormat = PrinterEndpoint.FORMAT_PWG.equals(format);
 
-            if (PrinterEndpoint.FORMAT_PDF.equals(format)) {
-                if (pdfDocument) {
-                    media = pdfFirstPageProfile(input).keyword;
+            boolean colorOutput;
+            String pwgType = null;
+            if (pdfFormat) {
+                colorOutput = colorRequested && endpoint.colorSupported;
+            } else if (pwgFormat) {
+                colorOutput = colorRequested && endpoint.supportsPwgColor();
+                pwgType = endpoint.pwgTypeFor(colorOutput);
+            } else {
+                colorOutput = false;
+            }
+
+            int rasterDpi = pdfFormat ? 600 : resolveRasterDpi(endpoint, format, settings, colorOutput);
+            String ippColorMode = resolveIppColorMode(endpoint, format, colorOutput);
+
+            boolean pdfDocument = isPdf(input);
+            List<PageRange> ranges = settings.pageRanges;
+            boolean allPages = isAllPages(ranges);
+            File sendFile;
+            String media = paper.keyword;
+
+            if (pdfFormat) {
+                if (pdfDocument && allPages) {
                     sendFile = input;
                     if (cancelled()) {
                         cancelJob();
                         return;
                     }
                     progress(0.85f);
+                } else if (pdfDocument) {
+                    output = File.createTempFile("raccoon_job_", ".pdf", cache);
+                    encodePdfSubsetToPdf(input, output, paper, ranges, colorOutput);
+                    if (cancelled()) {
+                        cancelJob();
+                        return;
+                    }
+                    sendFile = output;
                 } else {
                     output = File.createTempFile("raccoon_job_", ".pdf", cache);
-                    media = encodeImageToPdf(input, output);
+                    encodeImageToPdf(input, output, paper, colorOutput);
                     if (cancelled()) {
                         cancelJob();
                         return;
                     }
                     sendFile = output;
                 }
-            } else if (PrinterEndpoint.FORMAT_PWG.equals(format)) {
+            } else if (pwgFormat) {
                 output = File.createTempFile("raccoon_job_", ".pwg", cache);
                 if (pdfDocument) {
-                    media = encodePdf(input, output, endpoint, true);
+                    encodePdf(input, output, true, paper, rasterDpi, pwgType, colorOutput, sides, ranges);
                 } else {
-                    media = encodeImage(input, output, endpoint, true);
+                    encodeImage(input, output, true, paper, rasterDpi, pwgType, colorOutput, sides);
                 }
                 if (cancelled()) {
                     cancelJob();
@@ -210,9 +260,9 @@ final class PrintJobProcessor implements Runnable {
             } else {
                 output = File.createTempFile("raccoon_job_", ".urf", cache);
                 if (pdfDocument) {
-                    media = encodePdf(input, output, endpoint, false);
+                    encodePdf(input, output, false, paper, rasterDpi, null, false, sides, ranges);
                 } else {
-                    media = encodeImage(input, output, endpoint, false);
+                    encodeImage(input, output, false, paper, rasterDpi, null, false, sides);
                 }
                 if (cancelled()) {
                     cancelJob();
@@ -220,7 +270,7 @@ final class PrintJobProcessor implements Runnable {
                 }
                 sendFile = output;
             }
-            if (media == null) {
+            if (sendFile == null || media == null) {
                 failJob("Не удалось подготовить документ к печати");
                 return;
             }
@@ -228,10 +278,14 @@ final class PrintJobProcessor implements Runnable {
             status("Отправка на " + endpoint.name + " ("
                     + Prefs.authority(endpoint.host, endpoint.port) + ")…");
             progress(0.9f);
-            int rasterDpi = PrinterEndpoint.FORMAT_PWG.equals(format)
-                    ? endpoint.pwgDpi() : endpoint.urfDpi();
+            IppClient.PrintOptions options = new IppClient.PrintOptions();
+            options.media = media;
+            options.copies = Math.max(1, Math.min(settings.copies, MAX_COPIES));
+            options.sides = sides;
+            options.colorMode = ippColorMode;
+            options.rasterDpi = rasterDpi;
             IppClient.Result result = IppClient.sendPrintJob(endpoint.host, endpoint.port,
-                    endpoint.path, sendFile, format, media, label, "Raccoon", 1, rasterDpi);
+                    endpoint.path, sendFile, format, options, label, "Raccoon");
             if (cancelled()) {
                 cancelJob();
                 return;
@@ -270,13 +324,283 @@ final class PrintJobProcessor implements Runnable {
     }
 
     // ---------------------------------------------------------------------
+    // Job options
+    // ---------------------------------------------------------------------
+
+    private JobSettings readJobSettings() throws Exception {
+        return onMain(new Callable<JobSettings>() {
+            @Override
+            public JobSettings call() {
+                JobSettings s = new JobSettings();
+                PrintJobInfo info = job.getInfo();
+                if (info == null) {
+                    return s;
+                }
+                s.copies = Math.max(1, Math.min(info.getCopies(), MAX_COPIES));
+                PageRange[] ranges = info.getPages();
+                if (ranges != null && ranges.length > 0) {
+                    List<PageRange> list = new ArrayList<>();
+                    for (PageRange range : ranges) {
+                        if (range != null) {
+                            list.add(range);
+                        }
+                    }
+                    if (!list.isEmpty()) {
+                        s.pageRanges = list;
+                    }
+                }
+                PrintAttributes attributes = info.getAttributes();
+                if (attributes != null) {
+                    int colorMode = attributes.getColorMode();
+                    s.colorMode = colorMode == PrintAttributes.COLOR_MODE_COLOR
+                            ? PrintAttributes.COLOR_MODE_COLOR
+                            : PrintAttributes.COLOR_MODE_MONOCHROME;
+                    PrintAttributes.MediaSize mediaSize = attributes.getMediaSize();
+                    if (mediaSize != null) {
+                        String id = mediaSize.getId();
+                        s.mediaId = id == null ? "" : id.trim();
+                        s.mediaWidthMils = mediaSize.getWidthMils();
+                        s.mediaHeightMils = mediaSize.getHeightMils();
+                    }
+                    PrintAttributes.Resolution resolution = attributes.getResolution();
+                    if (resolution != null) {
+                        s.resolutionH = resolution.getHorizontalDpi();
+                        s.resolutionV = resolution.getVerticalDpi();
+                    }
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        s.duplexMode = attributes.getDuplexMode();
+                    }
+                }
+                return s;
+            }
+        });
+    }
+
+    private static MediaProfiles.Profile resolvePaper(PrinterEndpoint endpoint,
+                                                      JobSettings settings) {
+        List<String> supported = endpoint.mediaSupported;
+
+        // 1. Exact match of the MediaSize id (we advertise IPP keywords as ids).
+        if (settings.mediaId != null && !settings.mediaId.isEmpty()) {
+            if (supported != null) {
+                for (String keyword : supported) {
+                    if (keyword != null && keyword.trim().equalsIgnoreCase(settings.mediaId)) {
+                        MediaProfiles.Profile p = MediaProfiles.resolve(keyword);
+                        if (p != null) {
+                            return p;
+                        }
+                    }
+                }
+            }
+            if (supported == null || supported.isEmpty()) {
+                MediaProfiles.Profile p = MediaProfiles.resolve(settings.mediaId);
+                if (p != null) {
+                    return p;
+                }
+            }
+        }
+
+        // 2. Match by physical dimensions (in case the framework re-created the size).
+        if (supported != null && !supported.isEmpty()
+                && settings.mediaWidthMils > 0 && settings.mediaHeightMils > 0) {
+            int selectedW = Math.min(settings.mediaWidthMils, settings.mediaHeightMils);
+            int selectedH = Math.max(settings.mediaWidthMils, settings.mediaHeightMils);
+            MediaProfiles.Profile best = null;
+            int bestDiff = Integer.MAX_VALUE;
+            for (String keyword : supported) {
+                MediaProfiles.Profile p = MediaProfiles.resolve(keyword);
+                if (p == null) {
+                    continue;
+                }
+                int diff = Math.abs(p.widthMils - selectedW) + Math.abs(p.heightMils - selectedH);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = p;
+                }
+            }
+            if (best != null && bestDiff <= 80) {
+                return best;
+            }
+        }
+
+        // 3. Printer's media-default.
+        if (endpoint.mediaDefault != null && !endpoint.mediaDefault.trim().isEmpty()) {
+            MediaProfiles.Profile p = MediaProfiles.resolve(endpoint.mediaDefault);
+            if (p != null) {
+                return p;
+            }
+        }
+
+        // 4. A4 if the printer reports it, otherwise its first usable paper.
+        if (supported != null && !supported.isEmpty()) {
+            MediaProfiles.Profile first = null;
+            for (String keyword : supported) {
+                MediaProfiles.Profile p = MediaProfiles.resolve(keyword);
+                if (p == null) {
+                    continue;
+                }
+                if (first == null) {
+                    first = p;
+                }
+                if (p.keyword.equalsIgnoreCase("iso_a4_210x297mm")) {
+                    return p;
+                }
+            }
+            if (first != null) {
+                return first;
+            }
+        }
+        return MediaProfiles.a4();
+    }
+
+    private static String resolveSides(PrinterEndpoint endpoint, JobSettings settings) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            if (settings.duplexMode == PrintAttributes.DUPLEX_MODE_LONG_EDGE
+                    && endpoint.supportsTwoSidedLongEdge()) {
+                return "two-sided-long-edge";
+            }
+            if (settings.duplexMode == PrintAttributes.DUPLEX_MODE_SHORT_EDGE
+                    && endpoint.supportsTwoSidedShortEdge()) {
+                return "two-sided-short-edge";
+            }
+        }
+        return "one-sided";
+    }
+
+    private static String resolveIppColorMode(PrinterEndpoint endpoint, String format,
+                                              boolean colorOutput) {
+        List<String> modes = endpoint.colorModes;
+        boolean modesKnown = modes != null && !modes.isEmpty();
+        if (colorOutput) {
+            if (!modesKnown || containsIgnoreCase(modes, "color")) {
+                return "color";
+            }
+            if (containsIgnoreCase(modes, "auto") || containsIgnoreCase(modes, "auto-color")) {
+                return "auto";
+            }
+            return "";
+        }
+        // Monochrome output: only send print-color-mode when the printer accepts it.
+        boolean raster = PrinterEndpoint.FORMAT_PWG.equals(format)
+                || PrinterEndpoint.FORMAT_URF.equals(format);
+        if (raster || endpoint.supportsColorOutput()) {
+            if (!modesKnown || containsIgnoreCase(modes, "monochrome")) {
+                return "monochrome";
+            }
+            return "";
+        }
+        // PDF sent to a monochrome printer: the default is already black-and-white.
+        return "";
+    }
+
+    private static boolean containsIgnoreCase(List<String> list, String value) {
+        if (list == null || value == null) {
+            return false;
+        }
+        for (String s : list) {
+            if (s != null && s.trim().equalsIgnoreCase(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int resolveRasterDpi(PrinterEndpoint endpoint, String format,
+                                        JobSettings settings, boolean colorOutput) {
+        int fallback;
+        List<Integer> supported = new ArrayList<>();
+        if (PrinterEndpoint.FORMAT_PWG.equals(format)) {
+            fallback = endpoint.pwgDpi();
+            if (endpoint.pwgResolutions != null) {
+                for (String resolution : endpoint.pwgResolutions) {
+                    if (resolution == null) {
+                        continue;
+                    }
+                    String value = resolution.trim().toLowerCase(java.util.Locale.ROOT);
+                    int sep = value.indexOf('x');
+                    if (sep <= 0) {
+                        continue;
+                    }
+                    try {
+                        int x = Integer.parseInt(value.substring(0, sep).trim());
+                        int y = Integer.parseInt(value.substring(sep + 1).trim());
+                        if (x == y && x >= 72 && x <= 1200 && !supported.contains(x)) {
+                            supported.add(x);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } else {
+            fallback = endpoint.urfDpi();
+            if (endpoint.urfSupported != null) {
+                for (String token : endpoint.urfSupported) {
+                    if (token == null) {
+                        continue;
+                    }
+                    String t = token.trim().toUpperCase(java.util.Locale.ROOT);
+                    if (t.contains("RS600") && !supported.contains(600)) {
+                        supported.add(600);
+                    }
+                    if (t.contains("RS300") && !supported.contains(300)) {
+                        supported.add(300);
+                    }
+                }
+            }
+        }
+        java.util.Collections.sort(supported);
+
+        int chosen = settings.resolutionH;
+        if (chosen <= 0 || (settings.resolutionV > 0 && settings.resolutionV != chosen)) {
+            chosen = settings.resolutionH > 0 ? settings.resolutionH : fallback;
+        }
+        if (!supported.isEmpty()) {
+            if (supported.contains(chosen)) {
+                return chosen;
+            }
+            return supported.contains(fallback) ? fallback : supported.get(0);
+        }
+        return chosen >= 72 && chosen <= 1200 ? chosen : fallback;
+    }
+
+    // ---------------------------------------------------------------------
+    // Page ranges
+    // ---------------------------------------------------------------------
+
+    private static boolean isAllPages(List<PageRange> ranges) {
+        if (ranges == null || ranges.isEmpty()) {
+            return true;
+        }
+        for (PageRange range : ranges) {
+            if (range.getStart() == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPageSelected(List<PageRange> ranges, int pageNumber1Based) {
+        if (ranges == null || ranges.isEmpty()) {
+            return true;
+        }
+        for (PageRange range : ranges) {
+            if (range.getStart() == 0) {
+                return true;
+            }
+            if (pageNumber1Based >= range.getStart() && pageNumber1Based <= range.getEnd()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------------
     // PDF -> raster (URF or PWG)
     // ---------------------------------------------------------------------
 
-    private String encodePdf(File input, File rasterOut, PrinterEndpoint endpoint, boolean pwg)
-            throws Exception {
-        String mediaKeyword = null;
-        final int dpi = pwg ? endpoint.pwgDpi() : endpoint.urfDpi();
+    private String encodePdf(File input, File rasterOut, boolean pwg,
+                             MediaProfiles.Profile paper, int dpi, String pwgType,
+                             boolean colorOutput, String sides, List<PageRange> ranges) throws Exception {
         try (ParcelFileDescriptor pfd =
                      ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
             PdfRenderer renderer;
@@ -290,56 +614,50 @@ final class PrintJobProcessor implements Runnable {
                 if (pageCount <= 0) {
                     throw new IOException("В PDF нет страниц");
                 }
-                MediaProfiles.Profile profile = null;
+                List<Integer> selected = new ArrayList<>();
+                for (int i = 0; i < pageCount; i++) {
+                    if (isPageSelected(ranges, i + 1)) {
+                        selected.add(i);
+                    }
+                }
+                if (selected.isEmpty()) {
+                    throw new IOException("В документе не выбрано ни одной страницы для печати");
+                }
+                final int total = selected.size();
+                final int targetW = MediaProfiles.widthPx(paper, dpi);
+                final int targetH = MediaProfiles.heightPx(paper, dpi);
+
                 try (OutputStream out = new BufferedOutputStream(new FileOutputStream(rasterOut), 1 << 16)) {
                     if (pwg) {
                         PwgRasterEncoder.writeDocumentHeader(out);
                     } else {
-                        UrfEncoder.writeDocumentHeader(out, pageCount);
+                        UrfEncoder.writeDocumentHeader(out, total);
                     }
-                    for (int i = 0; i < pageCount; i++) {
+                    for (int n = 0; n < total; n++) {
                         if (cancelled()) {
                             return null;
                         }
-                        status("Обработка страницы " + (i + 1) + " из " + pageCount + "…");
-                        progress(0.05f + 0.80f * i / pageCount);
-                        try (PdfRenderer.Page page = renderer.openPage(i)) {
+                        final int pageIndex = selected.get(n);
+                        status("Обработка страницы " + (n + 1) + " из " + total + "…");
+                        progress(0.05f + 0.80f * n / total);
+                        try (PdfRenderer.Page page = renderer.openPage(pageIndex)) {
                             final int pw = page.getWidth();   // points, 1/72 inch
                             final int ph = page.getHeight();
                             if (pw <= 0 || ph <= 0) {
-                                throw new IOException("Страница " + (i + 1) + " пустая");
-                            }
-                            if (profile == null) {
-                                profile = MediaProfiles.forPage(Math.min(pw, ph), Math.max(pw, ph));
-                                mediaKeyword = profile.keyword;
+                                throw new IOException("Страница " + (pageIndex + 1) + " пустая");
                             }
                             final boolean rotate = pw > ph;
-
-                            double scale = SOURCE_DPI / 72.0;
-                            double estimated = Math.round(pw * scale) * (double) Math.round(ph * scale);
-                            if (estimated > MAX_SOURCE_PIXELS) {
-                                scale *= Math.sqrt(MAX_SOURCE_PIXELS / estimated);
-                            }
-                            int bmpW = Math.max(1, (int) Math.round(pw * scale));
-                            int bmpH = Math.max(1, (int) Math.round(ph * scale));
-
-                            Bitmap bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+                            Bitmap bitmap = renderPdfPage(page);
                             try {
-                                bitmap.eraseColor(Color.WHITE);
-                                Matrix matrix = new Matrix();
-                                matrix.setScale(bmpW / (float) pw, bmpH / (float) ph);
-                                page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
                                 if (cancelled()) {
                                     return null;
                                 }
-                                int targetW = MediaProfiles.widthPx(profile, dpi);
-                                int targetH = MediaProfiles.heightPx(profile, dpi);
                                 if (pwg) {
                                     PwgRasterEncoder.writePage(out, bitmap, rotate, targetW, targetH,
-                                            dpi, endpoint.pwgType(), profile.keyword,
-                                            profile.widthPt, profile.heightPt, pageCount);
+                                            dpi, pwgType, paper.keyword, paper.widthPt, paper.heightPt,
+                                            total, colorOutput, sides);
                                 } else {
-                                    UrfEncoder.writePage(out, bitmap, rotate, targetW, targetH, dpi);
+                                    UrfEncoder.writePage(out, bitmap, rotate, targetW, targetH, dpi, sides);
                                 }
                             } finally {
                                 bitmap.recycle();
@@ -352,39 +670,137 @@ final class PrintJobProcessor implements Runnable {
                 renderer.close();
             }
         }
-        return mediaKeyword;
+        return paper.keyword;
     }
 
-    /** Best paper profile for a PDF, used when the PDF itself is sent to the printer. */
-    private static MediaProfiles.Profile pdfFirstPageProfile(File input) {
+    private static Bitmap renderPdfPage(PdfRenderer.Page page) throws IOException {
+        final int pw = page.getWidth();
+        final int ph = page.getHeight();
+        if (pw <= 0 || ph <= 0) {
+            throw new IOException("Пустая страница PDF");
+        }
+        double scale = SOURCE_DPI / 72.0;
+        double estimated = Math.round(pw * scale) * (double) Math.round(ph * scale);
+        if (estimated > MAX_SOURCE_PIXELS) {
+            scale *= Math.sqrt(MAX_SOURCE_PIXELS / estimated);
+        }
+        int bmpW = Math.max(1, (int) Math.round(pw * scale));
+        int bmpH = Math.max(1, (int) Math.round(ph * scale));
+        Bitmap bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+        try {
+            bitmap.eraseColor(Color.WHITE);
+            Matrix matrix = new Matrix();
+            matrix.setScale(bmpW / (float) pw, bmpH / (float) ph);
+            page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+            return bitmap;
+        } catch (RuntimeException e) {
+            bitmap.recycle();
+            throw new IOException("Не удалось отрисовать страницу PDF");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Selected PDF pages -> multi-page PDF (for PDF-only printers)
+    // ---------------------------------------------------------------------
+
+    private String encodePdfSubsetToPdf(File input, File pdfOut, MediaProfiles.Profile paper,
+                                        List<PageRange> ranges, boolean colorOutput) throws Exception {
+        List<File> jpegs = new ArrayList<>();
         try (ParcelFileDescriptor pfd =
                      ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
-            PdfRenderer renderer = new PdfRenderer(pfd);
+            PdfRenderer renderer;
             try {
-                if (renderer.getPageCount() > 0) {
-                    try (PdfRenderer.Page page = renderer.openPage(0)) {
-                        int pw = page.getWidth();
-                        int ph = page.getHeight();
-                        if (pw > 0 && ph > 0) {
-                            return MediaProfiles.forPage(Math.min(pw, ph), Math.max(pw, ph));
-                        }
+                renderer = new PdfRenderer(pfd);
+            } catch (IOException | SecurityException e) {
+                throw new IOException("Не удалось открыть PDF (возможно, файл повреждён или защищён паролем)");
+            }
+            try {
+                int pageCount = renderer.getPageCount();
+                if (pageCount <= 0) {
+                    throw new IOException("В PDF нет страниц");
+                }
+                List<Integer> selected = new ArrayList<>();
+                for (int i = 0; i < pageCount; i++) {
+                    if (isPageSelected(ranges, i + 1)) {
+                        selected.add(i);
                     }
                 }
+                if (selected.isEmpty()) {
+                    throw new IOException("В документе не выбрано ни одной страницы для печати");
+                }
+                final int total = selected.size();
+                final int canvasW = MediaProfiles.widthPx(paper, SOURCE_DPI);
+                final int canvasH = MediaProfiles.heightPx(paper, SOURCE_DPI);
+                List<PdfImageBuilder.PageImage> images = new ArrayList<>();
+                File cache = service.getCacheDir();
+                Paint paint = createPaint(colorOutput);
+
+                for (int n = 0; n < total; n++) {
+                    if (cancelled()) {
+                        return null;
+                    }
+                    int pageIndex = selected.get(n);
+                    status("Подготовка страницы " + (n + 1) + " из " + total + "…");
+                    progress(0.05f + 0.70f * n / total);
+                    try (PdfRenderer.Page page = renderer.openPage(pageIndex)) {
+                        final int pw = page.getWidth();
+                        final int ph = page.getHeight();
+                        if (pw <= 0 || ph <= 0) {
+                            throw new IOException("Страница " + (pageIndex + 1) + " пустая");
+                        }
+                        boolean rotate = pw > ph;
+                        Bitmap src = renderPdfPage(page);
+                        Bitmap pageBmp = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888);
+                        try {
+                            Canvas canvas = new Canvas(pageBmp);
+                            canvas.drawColor(Color.WHITE);
+                            if (rotate) {
+                                canvas.save();
+                                canvas.translate(canvasW, 0f);
+                                canvas.rotate(90f);
+                                drawFitted(canvas, src, 0f, 0f, canvasH, canvasW, paint);
+                                canvas.restore();
+                            } else {
+                                drawFitted(canvas, src, 0f, 0f, canvasW, canvasH, paint);
+                            }
+                        } finally {
+                            src.recycle();
+                        }
+                        File jpeg = File.createTempFile("raccoon_pg_", ".jpg", cache);
+                        jpegs.add(jpeg);
+                        try (OutputStream jpgOut = new BufferedOutputStream(
+                                new FileOutputStream(jpeg), 1 << 16)) {
+                            if (!pageBmp.compress(Bitmap.CompressFormat.JPEG, 88, jpgOut)) {
+                                throw new IOException("Не удалось сжать страницу документа");
+                            }
+                        } finally {
+                            pageBmp.recycle();
+                        }
+                        images.add(new PdfImageBuilder.PageImage(jpeg, canvasW, canvasH));
+                    }
+                }
+                status("Сборка PDF…");
+                progress(0.82f);
+                PdfImageBuilder.writeImagesPdf(images, paper.widthPt, paper.heightPt, pdfOut);
             } finally {
                 renderer.close();
             }
-        } catch (Exception ignored) {
-            // Unusual/encrypted PDF: let the printer decide, default to A4.
+        } finally {
+            for (File jpeg : jpegs) {
+                //noinspection ResultOfMethodCallIgnored
+                jpeg.delete();
+            }
         }
-        return MediaProfiles.a4();
+        return paper.keyword;
     }
 
     // ---------------------------------------------------------------------
     // Images (JPG / PNG / WebP / BMP ...) -> raster (URF or PWG)
     // ---------------------------------------------------------------------
 
-    private String encodeImage(File input, File rasterOut, PrinterEndpoint endpoint, boolean pwg)
-            throws Exception {
+    private String encodeImage(File input, File rasterOut, boolean pwg,
+                               MediaProfiles.Profile paper, int dpi, String pwgType,
+                               boolean colorOutput, String sides) throws Exception {
         status("Обработка изображения…");
         progress(0.08f);
 
@@ -397,41 +813,37 @@ final class PrintJobProcessor implements Runnable {
         final int dw = decoded.getWidth();
         final int dh = decoded.getHeight();
         final boolean rotate = dw > dh; // landscape picture is rotated onto a portrait sheet
-        final int canvasW = rotate ? PAGE_LONG_300 : PAGE_SHORT_300;
-        final int canvasH = rotate ? PAGE_SHORT_300 : PAGE_LONG_300;
+        final int portraitW = MediaProfiles.widthPx(paper, SOURCE_DPI);
+        final int portraitH = MediaProfiles.heightPx(paper, SOURCE_DPI);
+        final int canvasW = rotate ? portraitH : portraitW;
+        final int canvasH = rotate ? portraitW : portraitH;
 
         Bitmap pageBmp = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888);
         try {
             Canvas canvas = new Canvas(pageBmp);
             canvas.drawColor(Color.WHITE);
-            float scale = Math.min(canvasW / (float) dw, canvasH / (float) dh);
-            float drawW = dw * scale;
-            float drawH = dh * scale;
-            float left = (canvasW - drawW) / 2f;
-            float top = (canvasH - drawH) / 2f;
-            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-            canvas.drawBitmap(decoded, null, new RectF(left, top, left + drawW, top + drawH), paint);
+            drawFitted(canvas, decoded, 0f, 0f, canvasW, canvasH, createPaint(colorOutput));
 
             if (cancelled()) {
                 return null;
             }
-            MediaProfiles.Profile a4 = MediaProfiles.a4();
-            final int dpi = pwg ? endpoint.pwgDpi() : endpoint.urfDpi();
             status(pwg ? "Кодирование в PWG Raster…" : "Кодирование в Apple Raster (URF)…");
             progress(0.5f);
             try (OutputStream out = new BufferedOutputStream(new FileOutputStream(rasterOut), 1 << 16)) {
                 if (pwg) {
                     PwgRasterEncoder.writeDocumentHeader(out);
                     PwgRasterEncoder.writePage(out, pageBmp, rotate,
-                            MediaProfiles.widthPx(a4, dpi), MediaProfiles.heightPx(a4, dpi),
-                            dpi, endpoint.pwgType(), a4.keyword, a4.widthPt, a4.heightPt, 1);
+                            MediaProfiles.widthPx(paper, dpi), MediaProfiles.heightPx(paper, dpi),
+                            dpi, pwgType, paper.keyword, paper.widthPt, paper.heightPt, 1,
+                            colorOutput, sides);
                 } else {
                     UrfEncoder.writeDocumentHeader(out, 1);
                     UrfEncoder.writePage(out, pageBmp, rotate,
-                            MediaProfiles.widthPx(a4, dpi), MediaProfiles.heightPx(a4, dpi), dpi);
+                            MediaProfiles.widthPx(paper, dpi), MediaProfiles.heightPx(paper, dpi),
+                            dpi, sides);
                 }
             }
-            return a4.keyword;
+            return paper.keyword;
         } finally {
             pageBmp.recycle();
             decoded.recycle();
@@ -439,10 +851,11 @@ final class PrintJobProcessor implements Runnable {
     }
 
     // ---------------------------------------------------------------------
-    // Image -> one-page PDF (for PDF-capable printers without raster support)
+    // Image -> one-page PDF
     // ---------------------------------------------------------------------
 
-    private String encodeImageToPdf(File input, File pdfOut) throws Exception {
+    private String encodeImageToPdf(File input, File pdfOut, MediaProfiles.Profile paper,
+                                    boolean colorOutput) throws Exception {
         status("Обработка изображения…");
         progress(0.08f);
 
@@ -451,23 +864,15 @@ final class PrintJobProcessor implements Runnable {
             decoded.recycle();
             return null;
         }
-        final int canvasW = PAGE_SHORT_300;
-        final int canvasH = PAGE_LONG_300;
+        final int canvasW = MediaProfiles.widthPx(paper, SOURCE_DPI);
+        final int canvasH = MediaProfiles.heightPx(paper, SOURCE_DPI);
         File jpeg = File.createTempFile("raccoon_img_", ".jpg", service.getCacheDir());
         try {
             Bitmap pageBmp = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888);
             try {
                 Canvas canvas = new Canvas(pageBmp);
                 canvas.drawColor(Color.WHITE);
-                int dw = decoded.getWidth();
-                int dh = decoded.getHeight();
-                float scale = Math.min(canvasW / (float) dw, canvasH / (float) dh);
-                float drawW = dw * scale;
-                float drawH = dh * scale;
-                float left = (canvasW - drawW) / 2f;
-                float top = (canvasH - drawH) / 2f;
-                Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-                canvas.drawBitmap(decoded, null, new RectF(left, top, left + drawW, top + drawH), paint);
+                drawFitted(canvas, decoded, 0f, 0f, canvasW, canvasH, createPaint(colorOutput));
                 if (cancelled()) {
                     return null;
                 }
@@ -485,14 +890,43 @@ final class PrintJobProcessor implements Runnable {
             if (cancelled()) {
                 return null;
             }
-            MediaProfiles.Profile a4 = MediaProfiles.a4();
             PdfImageBuilder.writeImagePdf(jpeg, canvasW, canvasH,
-                    a4.widthPt, a4.heightPt, pdfOut);
-            return a4.keyword;
+                    paper.widthPt, paper.heightPt, pdfOut);
+            return paper.keyword;
         } finally {
             //noinspection ResultOfMethodCallIgnored
             jpeg.delete();
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Drawing helpers
+    // ---------------------------------------------------------------------
+
+    /** Paint for bitmaps: bitmap filtering, and grayscale when mono was requested. */
+    private static Paint createPaint(boolean colorOutput) {
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        if (!colorOutput) {
+            ColorMatrix matrix = new ColorMatrix();
+            matrix.setSaturation(0f);
+            paint.setColorFilter(new ColorMatrixColorFilter(matrix));
+        }
+        return paint;
+    }
+
+    private static void drawFitted(Canvas canvas, Bitmap bitmap, float left, float top,
+                                   float width, float height, Paint paint) {
+        int bw = bitmap.getWidth();
+        int bh = bitmap.getHeight();
+        if (bw <= 0 || bh <= 0) {
+            return;
+        }
+        float scale = Math.min(width / bw, height / bh);
+        float drawW = bw * scale;
+        float drawH = bh * scale;
+        float x = left + (width - drawW) / 2f;
+        float y = top + (height - drawH) / 2f;
+        canvas.drawBitmap(bitmap, null, new RectF(x, y, x + drawW, y + drawH), paint);
     }
 
     private static Bitmap decodeImage(File input) throws IOException {
@@ -503,9 +937,11 @@ final class PrintJobProcessor implements Runnable {
             throw new IOException("Формат файла не поддерживается. Печать возможна для PDF, JPG, PNG и WebP.");
         }
 
+        int maxSideLimit = Math.max(MediaProfiles.widthPx(MediaProfiles.a4(), SOURCE_DPI),
+                MediaProfiles.heightPx(MediaProfiles.a4(), SOURCE_DPI));
         int sample = 1;
         int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
-        while (maxSide / sample > PAGE_LONG_300) {
+        while (maxSide / sample > maxSideLimit) {
             sample *= 2;
         }
         BitmapFactory.Options options = new BitmapFactory.Options();

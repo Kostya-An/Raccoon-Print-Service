@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Apple Raster (URF) encoder for the Xerox WorkCentre 3025.
@@ -24,6 +25,8 @@ public final class UrfEncoder {
     private static final int BITS_PER_PIXEL = 8;
     private static final int CSPACE_SGRAY = 0;   // W8 -> CUPS_CSPACE_SW (sGray)
     private static final int DUPLEX_SIMPLEX = 1;
+    private static final int DUPLEX_SHORT_EDGE = 2;
+    private static final int DUPLEX_LONG_EDGE = 3;
     private static final int PRINT_QUALITY_NORMAL = 4;
 
     private UrfEncoder() {
@@ -54,7 +57,18 @@ public final class UrfEncoder {
      */
     public static void writePage(OutputStream out, Bitmap bitmap, boolean rotateClockwise,
                                  int targetW, int targetH, int dpi) throws IOException {
-        writePageHeader(out, targetW, targetH, dpi);
+        writePage(out, bitmap, rotateClockwise, targetW, targetH, dpi, "one-sided");
+    }
+
+    /**
+     * Same as above with an explicit IPP {@code sides} value; duplex and
+     * tumble flags are reflected in the URF page header (1 = simplex,
+     * 3 = two-sided long edge, 2 = two-sided short edge).
+     */
+    public static void writePage(OutputStream out, Bitmap bitmap, boolean rotateClockwise,
+                                 int targetW, int targetH, int dpi, String sides)
+            throws IOException {
+        writePageHeader(out, targetW, targetH, dpi, sides);
 
         final int srcW = bitmap.getWidth();
         final int srcH = bitmap.getHeight();
@@ -145,12 +159,21 @@ public final class UrfEncoder {
     }
 
     /** 32-byte Apple Raster page header. */
-    private static void writePageHeader(OutputStream out, int width, int height, int dpi)
-            throws IOException {
+    private static void writePageHeader(OutputStream out, int width, int height, int dpi,
+                                        String sides) throws IOException {
+        byte duplex = (byte) DUPLEX_SIMPLEX;
+        if (sides != null) {
+            String s = sides.trim().toLowerCase(Locale.ROOT);
+            if (s.equals("two-sided-long-edge") || s.equals("two-sided")) {
+                duplex = (byte) DUPLEX_LONG_EDGE;
+            } else if (s.equals("two-sided-short-edge")) {
+                duplex = (byte) DUPLEX_SHORT_EDGE;
+            }
+        }
         byte[] header = new byte[32];
         header[0] = (byte) BITS_PER_PIXEL;       // 8 bits per pixel
         header[1] = (byte) CSPACE_SGRAY;         // 0 = sGray (W8)
-        header[2] = (byte) DUPLEX_SIMPLEX;       // 1 = simplex
+        header[2] = duplex;                      // 1 simplex, 2 short-edge, 3 long-edge
         header[3] = (byte) PRINT_QUALITY_NORMAL; // 4 = normal
         header[4] = 0;                           // media type
         header[5] = 0;                           // media position

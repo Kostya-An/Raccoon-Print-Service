@@ -55,6 +55,14 @@ public final class PrinterEndpoint {
     public List<String> pwgResolutions = new ArrayList<>();
     public List<String> sidesSupported = new ArrayList<>();
     public List<String> mediaSupported = new ArrayList<>();
+    /** Default IPP media keyword (media-default), empty if unknown. */
+    public String mediaDefault = "";
+    /** Default IPP sides keyword (sides-default), empty if unknown. */
+    public String sidesDefault = "";
+    /** print-color-mode-supported values (color, monochrome, auto, ...). */
+    public List<String> colorModes = new ArrayList<>();
+    /** print-color-mode-default value, empty if unknown. */
+    public String colorDefault = "";
 
     public PrinterEndpoint() {
     }
@@ -218,10 +226,84 @@ public final class PrinterEndpoint {
         return PWG_SGRAY_8;
     }
 
+    /** True when the printer can produce colour for the format we will send. */
+    public boolean supportsColorOutput() {
+        if (!colorSupported) {
+            return false;
+        }
+        if (supportsPdf()) {
+            return true;
+        }
+        return supportsPwgColor();
+    }
+
+    public boolean pwgHasSrgb8() {
+        if (pwgTypes != null) {
+            for (String t : pwgTypes) {
+                if (t != null && t.trim().equalsIgnoreCase(PWG_SRGB_8)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** PWG Raster can carry colour only when the printer accepts srgb_8. */
+    public boolean supportsPwgColor() {
+        return supportsPwg() && pwgHasSrgb8();
+    }
+
+    public boolean supportsTwoSidedLongEdge() {
+        if (sidesSupported != null) {
+            for (String s : sidesSupported) {
+                if (s == null) {
+                    continue;
+                }
+                String v = s.trim().toLowerCase(Locale.ROOT);
+                if (v.equals("two-sided-long-edge") || v.equals("two-sided")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean supportsTwoSidedShortEdge() {
+        if (sidesSupported != null) {
+            for (String s : sidesSupported) {
+                if (s == null) {
+                    continue;
+                }
+                String v = s.trim().toLowerCase(Locale.ROOT);
+                if (v.equals("two-sided-short-edge") || v.equals("two-sided")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** True when both long-edge and short-edge duplex are supported. */
+    public boolean supportsDuplex() {
+        return supportsTwoSidedLongEdge() || supportsTwoSidedShortEdge();
+    }
+
+    /**
+     * Picks the PWG raster type for the selected colour mode.
+     * Colour uses srgb_8 when the printer accepts it; monochrome keeps the
+     * printer's preferred grayscale type.
+     */
+    public String pwgTypeFor(boolean colorRequested) {
+        if (colorRequested && supportsColorOutput() && pwgHasSrgb8()) {
+            return PWG_SRGB_8;
+        }
+        return pwgType();
+    }
+
     /**
      * Picks the document format to send to this printer.
      * PDF is preferred because it preserves colour and vector text; images are
-     * wrapped into a one-page PDF when the device understands application/pdf.
+     * wrapped into PDF when the device understands application/pdf.
      * Empty formats means legacy/manual configuration: keep the historical URF
      * behaviour of Raccoon.
      */
@@ -278,17 +360,47 @@ public final class PrinterEndpoint {
         if (st.mediaSupported != null && !st.mediaSupported.isEmpty()) {
             mediaSupported = new ArrayList<>(st.mediaSupported);
         }
+        if (st.mediaDefault != null && !st.mediaDefault.trim().isEmpty()) {
+            mediaDefault = st.mediaDefault.trim();
+        }
+        if (!mediaDefault.isEmpty() && !mediaSupported.isEmpty()
+                && !containsIgnoreCase(mediaSupported, mediaDefault)) {
+            mediaDefault = "";
+        }
+        if (st.sidesDefault != null && !st.sidesDefault.trim().isEmpty()) {
+            sidesDefault = st.sidesDefault.trim().toLowerCase(Locale.ROOT);
+        }
+        if (!sidesDefault.isEmpty() && !sidesSupported.isEmpty()
+                && !containsIgnoreCase(sidesSupported, sidesDefault)) {
+            sidesDefault = "";
+        }
+        if (st.colorModes != null && !st.colorModes.isEmpty()) {
+            colorModes = new ArrayList<>(st.colorModes);
+        }
+        if (st.colorDefault != null && !st.colorDefault.trim().isEmpty()) {
+            colorDefault = st.colorDefault.trim().toLowerCase(Locale.ROOT);
+        }
         boolean duplex = false;
-        if (sidesSupported != null) {
-            for (String s : sidesSupported) {
-                if (s != null && s.toLowerCase(Locale.ROOT).startsWith("two-sided")) {
-                    duplex = true;
-                    break;
-                }
+        for (String s : sidesSupported) {
+            if (s != null && s.toLowerCase(Locale.ROOT).startsWith("two-sided")) {
+                duplex = true;
+                break;
             }
         }
         duplexSupported = duplex;
         updatedAt = System.currentTimeMillis();
+    }
+
+    private static boolean containsIgnoreCase(List<String> list, String value) {
+        if (list == null || value == null) {
+            return false;
+        }
+        for (String s : list) {
+            if (s != null && s.trim().equalsIgnoreCase(value.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String formatDescription() {
@@ -305,6 +417,59 @@ public final class PrinterEndpoint {
             return "PWG Raster " + pwgDpi() + " dpi";
         }
         return "нет общих форматов";
+    }
+
+    /**
+     * Multi-line human-readable summary of detected capabilities, shown on the
+     * settings screen after a connection check.
+     */
+    public String describeCapabilities() {
+        StringBuilder sb = new StringBuilder();
+        int paperCount = 0;
+        MediaProfiles.Profile defaultPaper = null;
+        if (mediaSupported != null) {
+            for (String keyword : mediaSupported) {
+                MediaProfiles.Profile p = MediaProfiles.resolve(keyword);
+                if (p == null) {
+                    continue;
+                }
+                paperCount++;
+                if (defaultPaper == null && mediaDefault != null
+                        && p.keyword.equalsIgnoreCase(mediaDefault.trim())) {
+                    defaultPaper = p;
+                }
+            }
+        }
+        if (paperCount > 0) {
+            sb.append("Бумага: форматов — ").append(paperCount);
+            if (defaultPaper != null) {
+                sb.append(", по умолчанию ").append(defaultPaper.label);
+            } else if (mediaDefault != null && !mediaDefault.trim().isEmpty()) {
+                sb.append(", по умолчанию ").append(mediaDefault.trim());
+            }
+        } else {
+            sb.append("Бумага: стандартный набор (A4 и др.)");
+        }
+        sb.append("\nЦвет: ").append(supportsColorOutput() ? "да" : "нет (ч/б)");
+        if (supportsColorOutput() && !"monochrome".equalsIgnoreCase(colorDefault)) {
+            sb.append(" · по умолчанию цветной");
+        }
+        boolean longEdge = supportsTwoSidedLongEdge();
+        boolean shortEdge = supportsTwoSidedShortEdge();
+        sb.append("\nДвусторонняя: ");
+        if (!longEdge && !shortEdge) {
+            sb.append("нет");
+        } else if (longEdge && shortEdge) {
+            sb.append("да (длинный и короткий край)");
+        } else if (longEdge) {
+            sb.append("да (длинный край)");
+        } else {
+            sb.append("да (короткий край)");
+        }
+        if (sidesDefault != null && !sidesDefault.trim().isEmpty()) {
+            sb.append(" · по умолчанию ").append(sidesDefault.trim());
+        }
+        return sb.toString();
     }
 
     public String describeSupportedFormats() {
@@ -367,6 +532,10 @@ public final class PrinterEndpoint {
         o.put("pwgResolutions", toArray(pwgResolutions));
         o.put("sidesSupported", toArray(sidesSupported));
         o.put("mediaSupported", toArray(mediaSupported));
+        o.put("mediaDefault", mediaDefault);
+        o.put("sidesDefault", sidesDefault);
+        o.put("colorModes", toArray(colorModes));
+        o.put("colorDefault", colorDefault);
         return o;
     }
 
@@ -390,6 +559,10 @@ public final class PrinterEndpoint {
         ep.pwgResolutions = fromArray(o.optJSONArray("pwgResolutions"));
         ep.sidesSupported = fromArray(o.optJSONArray("sidesSupported"));
         ep.mediaSupported = fromArray(o.optJSONArray("mediaSupported"));
+        ep.mediaDefault = o.optString("mediaDefault", "");
+        ep.sidesDefault = o.optString("sidesDefault", "");
+        ep.colorModes = fromArray(o.optJSONArray("colorModes"));
+        ep.colorDefault = o.optString("colorDefault", "");
         if (ep.id.isEmpty()) {
             ep.id = SOURCE_MANUAL.equals(ep.source) ? MANUAL_ID : networkId(ep.host, ep.port, ep.path);
         }

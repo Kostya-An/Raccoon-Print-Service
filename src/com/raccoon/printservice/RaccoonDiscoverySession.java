@@ -188,6 +188,18 @@ public class RaccoonDiscoverySession extends PrinterDiscoverySession {
             if (existing.mediaSupported != null && !existing.mediaSupported.isEmpty()) {
                 fresh.mediaSupported = new ArrayList<>(existing.mediaSupported);
             }
+            if (existing.mediaDefault != null && !existing.mediaDefault.isEmpty()) {
+                fresh.mediaDefault = existing.mediaDefault;
+            }
+            if (existing.sidesDefault != null && !existing.sidesDefault.isEmpty()) {
+                fresh.sidesDefault = existing.sidesDefault;
+            }
+            if (existing.colorModes != null && !existing.colorModes.isEmpty()) {
+                fresh.colorModes = new ArrayList<>(existing.colorModes);
+            }
+            if (existing.colorDefault != null && !existing.colorDefault.isEmpty()) {
+                fresh.colorDefault = existing.colorDefault;
+            }
             fresh.colorSupported = existing.colorSupported;
             fresh.duplexSupported = existing.duplexSupported;
             if (existing.model != null && !existing.model.trim().isEmpty()) {
@@ -347,47 +359,170 @@ public class RaccoonDiscoverySession extends PrinterDiscoverySession {
                                                              PrinterEndpoint ep) {
         PrinterCapabilitiesInfo.Builder builder =
                 new PrinterCapabilitiesInfo.Builder(printerId);
-        builder.addMediaSize(PrintAttributes.MediaSize.ISO_A4, true);
-        builder.addMediaSize(PrintAttributes.MediaSize.NA_LETTER, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.NA_LEGAL, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.ISO_A5, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.ISO_B5, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.JIS_B5, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.NA_FOOLSCAP, false);
-        builder.addMediaSize(new PrintAttributes.MediaSize(
-                "ISO_DL", "iso_dl_110x220mm", 4331, 8661), false);
-        builder.addMediaSize(PrintAttributes.MediaSize.ISO_C5, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.NA_MONARCH, false);
-        builder.addMediaSize(PrintAttributes.MediaSize.NA_INDEX_4X6, false);
 
-        int dpi;
-        if (ep.formats == null || ep.formats.isEmpty() || ep.supportsPdf()) {
-            dpi = 600;
-        } else if (ep.supportsUrf()) {
-            dpi = ep.urfDpi();
-        } else if (ep.supportsPwg()) {
-            dpi = ep.pwgDpi();
-        } else {
-            dpi = 600;
+        // ---- Paper sizes: advertise what the printer actually reports --------
+        List<MediaProfiles.Profile> papers = new ArrayList<>();
+        if (ep.mediaSupported != null) {
+            for (String keyword : ep.mediaSupported) {
+                MediaProfiles.Profile profile = MediaProfiles.resolve(keyword);
+                if (profile == null) {
+                    continue;
+                }
+                boolean duplicate = false;
+                for (MediaProfiles.Profile known : papers) {
+                    if (known.keyword.equalsIgnoreCase(profile.keyword)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    papers.add(profile);
+                }
+                if (papers.size() >= 64) {
+                    break;
+                }
+            }
         }
-        builder.addResolution(new PrintAttributes.Resolution(
-                dpi + "dpi", dpi + " dpi", dpi, dpi), true);
+        if (papers.isEmpty()) {
+            for (MediaProfiles.Profile p : MediaProfiles.builtIn()) {
+                papers.add(p);
+            }
+        }
+        int defaultPaper = 0;
+        String mediaDefault = ep.mediaDefault == null ? "" : ep.mediaDefault.trim();
+        if (!mediaDefault.isEmpty()) {
+            for (int i = 0; i < papers.size(); i++) {
+                if (papers.get(i).keyword.equalsIgnoreCase(mediaDefault)) {
+                    defaultPaper = i;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < papers.size(); i++) {
+            MediaProfiles.Profile p = papers.get(i);
+            PrintAttributes.MediaSize size = new PrintAttributes.MediaSize(
+                    p.keyword, p.label, p.widthMils, p.heightMils);
+            builder.addMediaSize(size, i == defaultPaper);
+        }
+
+        // ---- Resolutions ------------------------------------------------------
+        List<Integer> dpiList = new ArrayList<>();
+        boolean pdfChosen = ep.supportsPdf();
+        int preferredDpi;
+        if (pdfChosen) {
+            // PDF is sent as vector data; a single nominal resolution is enough.
+            preferredDpi = 600;
+            addDpi(dpiList, 600);
+        } else {
+            if (ep.supportsUrf()) {
+                addUrfResolutions(ep, dpiList);
+            }
+            if (ep.supportsPwg()) {
+                addPwgResolutions(ep, dpiList);
+            }
+            preferredDpi = ep.supportsUrf() ? ep.urfDpi()
+                    : (ep.supportsPwg() ? ep.pwgDpi() : 600);
+            if (dpiList.isEmpty()) {
+                addDpi(dpiList, preferredDpi);
+            }
+            if (!dpiList.contains(preferredDpi)) {
+                preferredDpi = dpiList.get(0);
+            }
+        }
+        java.util.Collections.sort(dpiList);
+        int defaultDpi = dpiList.contains(preferredDpi) ? preferredDpi : dpiList.get(0);
+        for (Integer dpi : dpiList) {
+            int value = dpi.intValue();
+            builder.addResolution(new PrintAttributes.Resolution(
+                    "dpi_" + value, value + " dpi", value, value), value == defaultDpi);
+        }
         builder.setMinMargins(new PrintAttributes.Margins(0, 0, 0, 0));
 
-        boolean color = ep.supportsPdf() && ep.colorSupported;
+        // ---- Colour modes -----------------------------------------------------
+        boolean color = ep.supportsColorOutput();
         if (color) {
+            int defaultColor = "monochrome".equalsIgnoreCase(ep.colorDefault)
+                    ? PrintAttributes.COLOR_MODE_MONOCHROME
+                    : PrintAttributes.COLOR_MODE_COLOR;
             builder.setColorModes(
                     PrintAttributes.COLOR_MODE_COLOR | PrintAttributes.COLOR_MODE_MONOCHROME,
-                    PrintAttributes.COLOR_MODE_COLOR);
+                    defaultColor);
         } else {
             builder.setColorModes(PrintAttributes.COLOR_MODE_MONOCHROME,
                     PrintAttributes.COLOR_MODE_MONOCHROME);
         }
+
+        // ---- Duplex (API 23+) -------------------------------------------------
         if (android.os.Build.VERSION.SDK_INT >= 23) {
-            // setDuplexModes was added in Android 6.0 (API 23)
-            builder.setDuplexModes(PrintAttributes.DUPLEX_MODE_NONE,
-                    PrintAttributes.DUPLEX_MODE_NONE);
+            int modes = PrintAttributes.DUPLEX_MODE_NONE;
+            int defaultMode = PrintAttributes.DUPLEX_MODE_NONE;
+            boolean longEdge = ep.supportsTwoSidedLongEdge();
+            boolean shortEdge = ep.supportsTwoSidedShortEdge();
+            if (longEdge) {
+                modes |= PrintAttributes.DUPLEX_MODE_LONG_EDGE;
+            }
+            if (shortEdge) {
+                modes |= PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+            }
+            String sidesDefault = ep.sidesDefault == null ? ""
+                    : ep.sidesDefault.trim().toLowerCase(Locale.ROOT);
+            if ("two-sided-short-edge".equals(sidesDefault) && shortEdge) {
+                defaultMode = PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+            } else if ("two-sided-long-edge".equals(sidesDefault) && longEdge) {
+                defaultMode = PrintAttributes.DUPLEX_MODE_LONG_EDGE;
+            } else if ("two-sided".equals(sidesDefault) && (longEdge || shortEdge)) {
+                defaultMode = longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE
+                        : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+            }
+            builder.setDuplexModes(modes, defaultMode);
         }
         return builder.build();
+    }
+
+    private static void addDpi(List<Integer> list, int dpi) {
+        if (dpi >= 72 && dpi <= 1200 && !list.contains(dpi)) {
+            list.add(dpi);
+        }
+    }
+
+    private static void addUrfResolutions(PrinterEndpoint ep, List<Integer> list) {
+        if (ep.urfSupported != null) {
+            for (String token : ep.urfSupported) {
+                if (token == null) {
+                    continue;
+                }
+                String t = token.trim().toUpperCase(Locale.ROOT);
+                if (t.contains("RS600")) {
+                    addDpi(list, 600);
+                }
+                if (t.contains("RS300")) {
+                    addDpi(list, 300);
+                }
+            }
+        }
+    }
+
+    private static void addPwgResolutions(PrinterEndpoint ep, List<Integer> list) {
+        if (ep.pwgResolutions == null) {
+            return;
+        }
+        for (String res : ep.pwgResolutions) {
+            if (res == null) {
+                continue;
+            }
+            String value = res.trim().toLowerCase(Locale.ROOT);
+            int sep = value.indexOf('x');
+            if (sep <= 0) {
+                continue;
+            }
+            try {
+                int x = Integer.parseInt(value.substring(0, sep).trim());
+                int y = Integer.parseInt(value.substring(sep + 1).trim());
+                if (x == y) {
+                    addDpi(list, x);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
     }
 }

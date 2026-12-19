@@ -5,6 +5,30 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.1.0] — 2026-12-19
+
+### Добавлено
+
+- **Настройка параметров печати в системном диалоге Android:**
+  - бумага — реальный список из `media-supported` с учётом `media-default`/`media-ready` (произвольные IPP-ключи вида `*_<w>x<h>mm|in` разбираются в размеры; при отсутствии списка используется прежний стандартный набор);
+  - копии (1–999);
+  - двусторонняя печать — односторонняя / длинный / короткий край по `sides-supported` и `sides-default` (Android 6.0+, API 23);
+  - цветовой режим — по `print-color-mode-supported`/`print-color-mode-default` (цвет для PDF и PWG Raster с `srgb_8`);
+  - разрешение — 300 / 600 dpi по `urf-supported` и `pwg-raster-document-resolution-supported`;
+  - диапазон страниц — для растровых форматов и PDF-принтеров (частичный PDF перерисовывается в многостраничный PDF).
+- `IppClient` разбирает `media-default`/`media-ready`, `sides-default`, `print-color-mode-supported`/`print-color-mode-default` и отправляет `Print-Job` с `media`, `copies`, `sides`, `print-color-mode`, `printer-resolution` (новый `IppClient.PrintOptions`; прежние перегрузки `sendPrintJob` сохранены).
+- `PwgRasterEncoder` кодирует настоящий 24-бит RGB для `srgb_8` (и серый в трёх каналах при монохромном запросе), а также пишет duplex/tumble в заголовок страницы.
+- `UrfEncoder` пишет флаги duplex/tumble в заголовок страницы URF.
+- `PdfImageBuilder.writeImagesPdf` — сборка многостраничного PDF из JPEG.
+- `MediaProfiles` — разбор произвольных IPP-ключей бумаги и размеры в mils для `PrintAttributes.MediaSize`.
+- `PrinterEndpoint` хранит `mediaDefault`, `sidesDefault`, `colorModes`, `colorDefault` (JSON, слияние с mDNS, сводка возможностей на экране настроек).
+
+### Изменено
+
+- `PrintJobProcessor` читает `PrintJobInfo.getCopies()`, `getPages()`, `getAttributes()` (`MediaSize`, `colorMode`, `duplexMode`, `resolution`) и применяет выбранные параметры к рендеру и IPP-заданию; `print-color-mode` отправляется только если принтер его рекламирует.
+- `RaccoonDiscoverySession.buildCapabilities()` строит список бумаг, разрешений, цветовых режимов и дуплекса из реальных возможностей принтера.
+- Версия 2.1 (`versionCode` 3).
+
 ## [2.0.0] — 2026-12-19
 
 ### Добавлено

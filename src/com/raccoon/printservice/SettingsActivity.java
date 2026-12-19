@@ -255,6 +255,7 @@ public class SettingsActivity extends Activity {
                         sb.append("\nЗаданий в очереди: ").append(st.queuedJobs);
                     }
                     sb.append("\nФормат печати: ").append(manual.formatDescription());
+                    sb.append("\n").append(manual.describeCapabilities());
                     if (st.formats.isEmpty()) {
                         sb.append("\nФорматы: ").append(manual.describeSupportedFormats());
                     }
@@ -654,7 +655,7 @@ public class SettingsActivity extends Activity {
         // Footer
         p.setColor(0xFF64748B);
         p.setTextSize(30);
-        c.drawText("Raccoon Print Service 2.0  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
+        c.drawText("Raccoon Print Service 2.1  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
         return bitmap;
     }
 

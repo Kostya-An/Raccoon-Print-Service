@@ -69,6 +69,16 @@ public final class IppClient {
         }
     }
 
+    /** IPP Print-Job options selected by the user in Android's print dialog. */
+    public static final class PrintOptions {
+        public String media;
+        public int copies = 1;
+        public String sides = "one-sided";
+        /** "", "color" or "monochrome". */
+        public String colorMode = "";
+        public int rasterDpi = 600;
+    }
+
     public static final class PrinterStatus {
         public final boolean ok;
         public final int statusCode;
@@ -88,13 +98,19 @@ public final class IppClient {
         public final List<String> pwgResolutions;
         public final List<String> sidesSupported;
         public final List<String> mediaSupported;
+        public final String mediaDefault;
+        public final String sidesDefault;
+        public final List<String> colorModes;
+        public final String colorDefault;
 
         PrinterStatus(boolean ok, int statusCode, String error, String model, int state,
                       String stateMessage, String stateReasons, int queuedJobs,
                       String info, String location, boolean colorSupported,
                       List<String> formats, List<String> urfSupported,
                       List<String> pwgTypes, List<String> pwgResolutions,
-                      List<String> sidesSupported, List<String> mediaSupported) {
+                      List<String> sidesSupported, List<String> mediaSupported,
+                      String mediaDefault, String sidesDefault,
+                      List<String> colorModes, String colorDefault) {
             this.ok = ok;
             this.statusCode = statusCode;
             this.error = error == null ? "" : error;
@@ -112,12 +128,16 @@ public final class IppClient {
             this.pwgResolutions = pwgResolutions == null ? Collections.<String>emptyList() : pwgResolutions;
             this.sidesSupported = sidesSupported == null ? Collections.<String>emptyList() : sidesSupported;
             this.mediaSupported = mediaSupported == null ? Collections.<String>emptyList() : mediaSupported;
+            this.mediaDefault = mediaDefault == null ? "" : mediaDefault;
+            this.sidesDefault = sidesDefault == null ? "" : sidesDefault;
+            this.colorModes = colorModes == null ? Collections.<String>emptyList() : colorModes;
+            this.colorDefault = colorDefault == null ? "" : colorDefault;
         }
 
         static PrinterStatus error(String message) {
             return new PrinterStatus(false, -1, message, "", 0, "", "", -1,
                     "", "", false,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null);
         }
 
         public String stateText() {
@@ -160,14 +180,34 @@ public final class IppClient {
     public static Result sendPrintJob(String host, int port, String path, File documentFile,
                                       String documentFormat, String media, String jobName,
                                       String user, int copies, int rasterDpi) {
+        PrintOptions options = new PrintOptions();
+        options.media = media;
+        options.copies = copies;
+        options.rasterDpi = rasterDpi <= 0 ? 600 : rasterDpi;
+        return sendPrintJob(host, port, path, documentFile, documentFormat, options,
+                jobName, user);
+    }
+
+    /**
+     * Sends a Print-Job request with all user-selected options (paper, copies,
+     * duplex sides, colour mode, raster resolution).
+     */
+    public static Result sendPrintJob(String host, int port, String path, File documentFile,
+                                      String documentFormat, PrintOptions options,
+                                      String jobName, String user) {
         HttpURLConnection conn = null;
         try {
-            int safeCopies = Math.max(1, Math.min(copies, 255));
+            int safeCopies = Math.max(1, Math.min(
+                    options == null ? 1 : options.copies, 999));
             String format = documentFormat == null || documentFormat.trim().isEmpty()
                     ? PrinterEndpoint.FORMAT_URF : documentFormat.trim();
             boolean raster = !PrinterEndpoint.FORMAT_PDF.equalsIgnoreCase(format);
-            byte[] header = buildPrintJobHeader(host, port, path, format, media, jobName, user,
-                    safeCopies, raster, rasterDpi <= 0 ? 600 : rasterDpi);
+            byte[] header = buildPrintJobHeader(host, port, path, format,
+                    options == null ? null : options.media, jobName, user,
+                    safeCopies, raster,
+                    options == null ? 600 : (options.rasterDpi <= 0 ? 600 : options.rasterDpi),
+                    options == null ? "one-sided" : options.sides,
+                    options == null ? "" : options.colorMode);
             long total = header.length + documentFile.length();
 
             conn = open(host, port, path, total, 180000, 8000);
@@ -279,11 +319,20 @@ public final class IppClient {
             List<String> pwgRes = values(attrs, "pwg-raster-document-resolution-supported");
             List<String> sides = lowerValues(attrs, "sides-supported");
             List<String> media = lowerValues(attrs, "media-supported");
+            String mediaDefault = first(attrs, "media-default").toLowerCase(Locale.ROOT);
+            if (mediaDefault.isEmpty()) {
+                List<String> ready = lowerValues(attrs, "media-ready");
+                if (!ready.isEmpty()) {
+                    mediaDefault = ready.get(0);
+                }
+            }
+            String sidesDefault = first(attrs, "sides-default").toLowerCase(Locale.ROOT);
+            List<String> colorModes = tokenValues(attrs, "print-color-mode-supported", true);
+            String colorDefault = first(attrs, "print-color-mode-default").toLowerCase(Locale.ROOT);
 
             boolean color = "true".equalsIgnoreCase(first(attrs, "color-supported"));
             if (!color) {
-                List<String> modes = tokenValues(attrs, "print-color-mode-supported", true);
-                for (String mode : modes) {
+                for (String mode : colorModes) {
                     if (mode.equals("color") || mode.equals("auto") || mode.equals("auto-color")) {
                         color = true;
                         break;
@@ -307,7 +356,8 @@ public final class IppClient {
 
             return new PrinterStatus(true, status, "", model, state,
                     stateMessage, reasons, queued,
-                    info, location, color, formats, urf, pwgTypes, pwgRes, sides, media);
+                    info, location, color, formats, urf, pwgTypes, pwgRes, sides, media,
+                    mediaDefault, sidesDefault, colorModes, colorDefault);
         } catch (Exception e) {
             return PrinterStatus.error(networkError(e));
         } finally {
@@ -320,7 +370,8 @@ public final class IppClient {
     private static byte[] buildPrintJobHeader(String host, int port, String path,
                                               String documentFormat, String media,
                                               String jobName, String user,
-                                              int copies, boolean raster, int rasterDpi)
+                                              int copies, boolean raster, int rasterDpi,
+                                              String sides, String colorMode)
             throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(512);
         out.write(0x01);
@@ -342,9 +393,13 @@ public final class IppClient {
         }
         if (raster) {
             attrResolution(out, "printer-resolution", rasterDpi, rasterDpi);
-            attrString(out, TAG_KEYWORD, "print-color-mode", "monochrome");
         }
-        attrString(out, TAG_KEYWORD, "sides", "one-sided");
+        if (colorMode != null && !colorMode.trim().isEmpty()) {
+            attrString(out, TAG_KEYWORD, "print-color-mode", colorMode.trim());
+        }
+        if (sides != null && !sides.trim().isEmpty()) {
+            attrString(out, TAG_KEYWORD, "sides", sides.trim());
+        }
         attrInt(out, "copies", copies);
         out.write(TAG_END_OF_ATTRIBUTES);
         return out.toByteArray();
