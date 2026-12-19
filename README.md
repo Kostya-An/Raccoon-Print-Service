@@ -1,0 +1,133 @@
+# Raccoon Print Service
+
+Бесплатный открытый Android-плагин печати для **сетевых IPP-принтеров** без рекламы, подписок и сторонних библиотек.
+Изначально написано для **Xerox WorkCentre 3025**, а версия 2.0 стала универсальной: сервис сам находит принтеры в Wi-Fi/LAN сети, показывает их все в системном меню «Печать» Android и выбирает подходящий формат документа для каждого принтера.
+
+> English summary: Raccoon is a lightweight, open-source Android PrintService for IPP printers from different vendors (Xerox, HP, Canon, Epson, Brother, Kyocera, Ricoh, Lexmark and others). It discovers printers via mDNS (`_ipp._tcp`) and LAN subnet scan, then prints using PDF passthrough, Apple Raster (URF/W8) or PWG Raster. No external libraries; builds with the bare Android SDK tools.
+
+## Возможности
+
+- **Автопоиск принтеров по сети.** DNS-SD/mDNS (`_ipp._tcp`) через `NsdManager` + резервное сканирование локальной подсети по порту 631 (кнопка «Поиск принтеров в сети» в приложении).
+- **Несколько принтеров одновременно.** Каждый найденный и ручной принтер отображается в системном меню печати Android отдельной строкой; можно выбрать любой.
+- **Разные производители.** Протокол общий, без привязки к модели: подойдут принтеры с поддержкой IPP и хотя бы одного из форматов `application/pdf`, `image/urf` (Apple Raster/AirPrint) или `image/pwg-raster` (IPP Everywhere). Обычно это HP, Canon, Epson, Brother, Xerox, Samsung, Kyocera, Ricoh, Lexmark, Pantum и др.
+- **Три формата вывода:**
+  - **PDF напрямую** (`application/pdf`) — если принтер его принимает: сохраняются векторный текст и цвет, изображения упаковываются в одностраничный PDF (JPEG);
+  - **Apple Raster (URF, `image/urf`)** — 8-бит серый (W8), 300 или 600 dpi по `urf-supported` (Xerox WorkCentre 3025 и другие AirPrint-устройства);
+  - **PWG Raster (`image/pwg-raster`)** — 8-бит `sgray_8` / `black_8` / `srgb_8`, 300 или 600 dpi по атрибутам принтера.
+- **Документы:** PDF (многостраничные, альбомные страницы поворачиваются автоматически), изображения JPG / PNG / WebP / BMP (EXIF-поворот учитывается).
+- **Бумага:** A4 (по умолчанию), Letter, Legal, A5, B5 (ISO/JIS), Executive, DL, C5, Foolscap, Monarch, №10 — формат выбирается по размеру страницы PDF.
+- **Отмена задания** из меню уведомлений Android (до отправки на принтер).
+- **Ноль зависимостей:** только Android SDK, `aapt`, `javac`, `d8`, `zipalign`, `apksigner`.
+
+### Ограничения
+
+- Растровые форматы (URF/PWG) кодируются в оттенках серого; цвет сохраняется только при прямой печати PDF (если принтер цветной).
+- Двусторонняя печать пока не заявляется системе (только односторонняя).
+- Поддерживается IPP over HTTP (порт 631). IPPS/TLS и фирменные протоколы (GDI/SPL/CAPT и т.п.) не поддерживаются.
+- Принтеры без IPP/AirPrint (дешёвые host-based модели, подключаемые только по USB) не поддерживаются.
+
+## Готовый APK
+
+`RaccoonPrintService.apk` в корне репозитория/релизов — подписанный debug-ключом (`raccoon-debug.keystore`, генерируется при сборке), устанавливается на Android 5.0+ (API 21+). Для публикации в GitHub Releases удобно использовать workflow `.github/workflows/release.yml`.
+
+## Установка на телефон
+
+1. Скачайте `RaccoonPrintService.apk` (из Releases или из артефактов сборки).
+2. Откройте файл на телефоне и разрешите установку из неизвестных источников.
+3. Запустите **Raccoon Print Service**.
+4. Нажмите **«Поиск принтеров в сети»** — найденные принтеры появятся в списке и в системном меню печати.
+   Если принтер не находится автоматически, впишите его IP-адрес/имя, порт `631` и путь `/ipp/print` вручную и нажмите «Сохранить».
+5. Нажмите **«Проверить связь»** — приложение покажет модель и выбранный формат печати.
+6. Нажмите **«Тестовая печать»** — принтер должен напечатать один лист A4.
+7. Включите сервис в системе: Настройки Android → Подключённые устройства → Печать → **Raccoon Print Service**.
+8. В любом приложении (Chrome, PDF-читалка, Галерея и т.д.): Поделиться / ⋮ → **Печать** → выберите нужный принтер из списка.
+
+Телефон и принтер должны быть в одной Wi-Fi/LAN сети. Для ручного режима по умолчанию подставлен адрес `192.168.3.181:631/ipp/print` (Xerox WorkCentre 3025) — поменяйте его, если у вас другой принтер.
+
+## Сборка из исходников
+
+Нужны Android SDK (`platforms/android-30`, `build-tools/30.0.3`) и JDK 8 (используется для `javac`/`keytool`, т.к. `d8` из build-tools 30 не переваривает анонимные классы от javac 17/21).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Скрипт делает всё вручную, без Gradle: `aapt` (ресурсы и `R.java`) → `javac -source 8 -target 8` → `d8` → `aapt add classes.dex` → `zipalign` → `apksigner sign`. Результат — `RaccoonPrintService.apk` в корне проекта.
+
+Скрипт ищет SDK в `ANDROID_SDK_ROOT`, `ANDROID_HOME`, `%LOCALAPPDATA%\Android\Sdk`, `C:\Android\android-sdk`, а JDK 8 — в `JAVA_HOME` или `C:\Program Files\Java\jdk1.8*`.
+
+### Подпись release-сборки
+
+По умолчанию используется `raccoon-debug.keystore` (генерируется автоматически, в git не попадает). Для собственной подписи задайте переменные окружения перед запуском `build.ps1`:
+
+```powershell
+$env:RACCOON_KEYSTORE = "C:\keys\raccoon-release.jks"
+$env:RACCOON_KEY_ALIAS = "raccoon"
+$env:RACCOON_KEYSTORE_PASS = "..."
+$env:RACCOON_KEY_PASS = "..."
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+## Структура проекта
+
+| Файл | Назначение |
+| --- | --- |
+| `src/.../RaccoonPrintService.java` | Точка входа `PrintService`, очередь заданий, отмена |
+| `src/.../RaccoonDiscoverySession.java` | Публикует в системе ручной и все найденные принтеры, опрашивает их возможности, строит `PrinterCapabilitiesInfo` |
+| `src/.../MdnsBrowser.java` | Обёртка над `NsdManager` для DNS-SD `_ipp._tcp` (разрешение сервисов, разбор TXT: `rp`, `ty`, `pdl`, `URF`, `note`) |
+| `src/.../NetworkPrinterScanner.java` | Резервный скан локальной подсети `/24` по TCP 631 + IPP-опрос найденных хостов |
+| `src/.../PrinterEndpoint.java` | Модель принтера (адрес, модель, поддерживаемые форматы), выбор PDF/URF/PWG, JSON-сериализация |
+| `src/.../Prefs.java` | Хранение настроек и списка принтеров в `SharedPreferences` (JSON) |
+| `src/.../PrintJobProcessor.java` | Чтение документа из очереди, определение принтера по `PrinterId`, выбор формата, растрирование, отправка |
+| `src/.../UrfEncoder.java` | Кодировщик Apple Raster (URF, W8, 300/600 dpi, PackBits + RLE строк) |
+| `src/.../PwgRasterEncoder.java` | Кодировщик PWG Raster (`RaS2`, 1796-байтный заголовок, `sgray_8`/`black_8`/`srgb_8`) |
+| `src/.../PdfImageBuilder.java` | Минимальный одностраничный PDF с JPEG для PDF-only принтеров |
+| `src/.../IppClient.java` | Мини-клиент IPP/1.1: `Get-Printer-Attributes`, `Print-Job` (PDF/URF/PWG) поверх `HttpURLConnection` |
+| `src/.../MediaProfiles.java` | Таблица форматов бумаги: IPP-ключ, размеры в пунктах и пикселях 600 dpi |
+| `src/.../SettingsActivity.java` | Экран приложения: настройки, поиск в сети, проверка связи, тестовая печать |
+| `build.ps1` | Сборка APK без Gradle |
+
+## Как это работает
+
+1. **Поиск.** `RaccoonDiscoverySession.onStartPrinterDiscovery()` запускает `MdnsBrowser` (`_ipp._tcp.local.`). Для каждого найденного сервиса из TXT берутся имя, путь `rp`, список форматов `pdl` и `URF`, создаётся `PrinterEndpoint` и сохраняется в `Prefs`. Затем в фоне выполняется `Get-Printer-Attributes`, чтобы узнать точные `document-format-supported`, `urf-supported`, `pwg-raster-document-type-supported`, `pwg-raster-document-resolution-supported`, цвет и модель. Android получает все принтеры через `addPrinters(List<PrinterInfo>)`.
+2. **Ручной режим.** Настроенный в приложении принтер всегда присутствует в списке под своим `PrinterId` (`raccoon_manual`), его возможности тоже обновляются фоновым опросом.
+3. **Сканирование LAN.** Кнопка «Поиск принтеров в сети» дополнительно сканирует локальную подсеть `/24` по порту 631 и опрашивает IPP-пути `/ipp/print`, `/ipp/`, `/ipp`, `/`; найденные принтеры сохраняются и появляются в системном меню печати.
+4. **Печать.** Android вызывает `onPrintJobQueued` → `PrintJobProcessor` получает `PrintJobInfo.getPrinterId().getLocalId()`, находит `PrinterEndpoint` и выбирает формат:
+   - `application/pdf` → PDF отправляется как есть; для картинок собирается PDF с JPEG;
+   - `image/urf` (W8) → `PdfRenderer` рендерит страницы в 300 dpi bitmap, `UrfEncoder` масштабирует под сетку 300/600 dpi, переводит в серый и пишет URF (`UNIRAST\0`, 32-байтный заголовок страницы, PackBits + повтор строк);
+   - `image/pwg-raster` → `PwgRasterEncoder` пишет `RaS2`, 1796-байтный заголовок страницы PWG и строки, сжатые модифицированным PackBits с учётом `bpp`.
+5. **Отправка.** `IppClient` шлёт `Print-Job` (`application/ipp`) с `document-format`, `media`, `sides=one-sided`, а для растров — `printer-resolution` и `print-color-mode=monochrome`. Задание считается выполненным после успешного IPP-ответа.
+
+> Проверено на Xerox WorkCentre 3025: IPP Print-Job с URF (`W8`, 4960×7016, 600 dpi) завершается статусом `job-completed-successfully` (job-state=9). Остальные форматы и производители реализованы по спецификациям PWG 5102.4 / CUPS и требуют проверки на конкретных устройствах — сообщайте о результатах в Issues.
+
+## Выпуск на GitHub
+
+Репозиторий подготовлен к публикации:
+
+- `.gitignore` — не попадают `build/`, `*.apk`, `*.keystore`, `*.jks`, `local.properties`, IDE-файлы и локальные заметки `LOCAL_*.md`;
+- `.git/info/exclude` (только локально, не коммитится) — персональные файлы вроде `LOCAL_NOTES.md`, `raccoon-debug.keystore`, `RaccoonPrintService.apk`;
+- `.github/workflows/build.yml` — сборка APK на каждый push/PR и загрузка артефакта;
+- `.github/workflows/release.yml` — по тегу `v*` собирает APK и создаёт GitHub Release;
+- `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, шаблоны Issues/PR, `LICENSE` (MIT).
+
+Первый выпуск:
+
+```powershell
+git init -b main   # если репозиторий ещё не инициализирован
+git add .
+git commit -m "Release 2.0.0: network discovery and multi-vendor IPP printing"
+git remote add origin https://github.com/<user>/<repo>.git
+git push -u origin main
+git tag v2.0.0
+git push origin v2.0.0
+```
+
+Workflow `release.yml` соберёт APK и создаст релиз. Для подписи релизной сборки добавьте secrets `RACCOON_KEYSTORE_BASE64` (keystore в base64), `RACCOON_KEY_ALIAS`, `RACCOON_KEYSTORE_PASS`, `RACCOON_KEY_PASS` — без них APK подписывается автоматически сгенерированным debug-ключом.
+
+## Приватность
+
+Приложение не содержит рекламы, аналитики и телеметрии, не требует аккаунтов и не отправляет документы куда-либо, кроме выбранного пользователем принтера в локальной сети. Разрешения: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE` (для mDNS).
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).

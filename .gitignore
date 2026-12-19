@@ -1,0 +1,45 @@
+# Build outputs
+/build/
+*.apk
+*.idsig
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing material and secrets (never commit)
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+.env
+.env.*
+
+# Local machine / IDE files
+local.properties
+.gradle/
+.idea/
+*.iml
+*.ipr
+*.iws
+.cxx/
+captures/
+.externalNativeBuild/
+.project
+.classpath
+.settings/
+
+# Local-only personal notes (also listed in .git/info/exclude)
+LOCAL_*.md
+.local/
+private/
+
+# OS junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
