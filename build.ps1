@@ -5,14 +5,20 @@ $ErrorActionPreference = "Stop"
 $proj = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $proj
 
-$sdk = $null
+$sdkCandidates = @()
 foreach ($candidate in @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME, (Join-Path $env:LOCALAPPDATA "Android\Sdk"), "C:\Android\android-sdk")) {
-    if ($candidate -and (Test-Path (Join-Path $candidate "platforms\android-30\android.jar"))) {
+    if ($candidate -and ($sdkCandidates -notcontains $candidate)) { $sdkCandidates += $candidate }
+}
+$sdk = $null
+foreach ($candidate in $sdkCandidates) {
+    if (Test-Path (Join-Path $candidate "platforms\android-30\android.jar")) {
         $sdk = $candidate
         break
     }
 }
-if (-not $sdk) { $sdk = Join-Path $env:LOCALAPPDATA "Android\Sdk" }
+if (-not $sdk) {
+    throw ("Android SDK with platforms\android-30\android.jar not found. Checked: {0}" -f ($sdkCandidates -join "; "))
+}
 $bt = Join-Path $sdk "build-tools\30.0.3"
 $androidJar = Join-Path $sdk "platforms\android-30\android.jar"
 $aapt = Join-Path $bt "aapt.exe"
@@ -28,6 +34,7 @@ foreach ($tool in @($androidJar, $aapt, $zipalign, $d8Jar, $apksignerJar)) {
 # while javac 8 output dexes fine.  Prefer a JDK 8: JAVA_HOME if it points to
 # JDK 8 (e.g. CI setup-java), otherwise an installed JDK 8 in Program Files.
 $javac = "javac"
+$java = "java"
 $jar = "jar"
 $keytool = "keytool"
 $jdk8 = $null
@@ -44,6 +51,7 @@ if (-not $jdk8) {
 }
 if ($jdk8) {
     $javac = Join-Path $jdk8 "bin\javac.exe"
+    $java = Join-Path $jdk8 "bin\java.exe"
     $jar = Join-Path $jdk8 "bin\jar.exe"
     $keytool = Join-Path $jdk8 "bin\keytool.exe"
 }
@@ -82,7 +90,7 @@ if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 Write-Host "[3/6] d8: converting bytecode to dex"
 & $jar cf $classesJar -C $classes .
 if ($LASTEXITCODE -ne 0) { throw "jar failed" }
-& java -Xmx1024M -cp $d8Jar com.android.tools.r8.D8 --min-api 21 --lib $androidJar --output $dex $classesJar
+& $java -Xmx1024M -cp $d8Jar com.android.tools.r8.D8 --min-api 21 --lib $androidJar --output $dex $classesJar
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "[4/6] packaging classes.dex"
@@ -106,14 +114,14 @@ if (-not (Test-Path $keystore)) {
 }
 
 if (Test-Path $outApk) { Remove-Item -Force $outApk }
-& java -jar $apksignerJar sign --ks $keystore --ks-key-alias $keyAlias `
+& $java -jar $apksignerJar sign --ks $keystore --ks-key-alias $keyAlias `
     "--ks-pass=pass:$storePass" "--key-pass=pass:$keyPass" --out $outApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 
 Write-Host "[6/6] verifying APK"
-& java -jar $apksignerJar verify --verbose $outApk
+& $java -jar $apksignerJar verify --verbose $outApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
-& java -jar $apksignerJar verify --print-certs $outApk | Select-Object -First 3
+& $java -jar $apksignerJar verify --print-certs $outApk | Select-Object -First 3
 
 $info = & $aapt dump badging $outApk | Select-Object -First 3
 Write-Host $info

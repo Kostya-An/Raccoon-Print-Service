@@ -14,18 +14,26 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up JDK 8
+      - name: Set up JDK 17 for sdkmanager
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
-          java-version: '8'
+          java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
 
       - name: Install Android platform and build-tools
         shell: pwsh
-        run: sdkmanager "platforms;android-30" "build-tools;30.0.3"
+        run: |
+          sdkmanager --install "platforms;android-30" "build-tools;30.0.3"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed with exit code $LASTEXITCODE" }
+
+      - name: Set up JDK 8 for build
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '8'
 
       # A release must always be signed with the same permanent keystore,
       # otherwise Android refuses to install an update over the previous release.
