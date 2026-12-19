@@ -159,7 +159,15 @@ Raccoon Print Service добавляет сетевые принтеры в си
 
 ## Для разработчиков
 
-Сборка из исходников, подпись релизов, структура проекта и техническое описание работы находятся в [DEVELOPMENT.md](DEVELOPMENT.md). Правила участия в разработке — в [CONTRIBUTING.md](CONTRIBUTING.md).
+Собрать APK из исходников можно без Gradle — понадобятся Android SDK (`platforms/android-30`, `build-tools/30.0.3`) и JDK 8:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Готовый файл появится в корне проекта — `RaccoonPrintService.apk`.
+
+Подробности о сборке, CI и подписи релизов — в [DEVELOPMENT.md](DEVELOPMENT.md), правила участия — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Лицензия
 
