@@ -1,8 +1,11 @@
 package com.raccoon.printservice;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -11,9 +14,13 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.text.format.Formatter;
 import android.util.Log;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -55,12 +62,21 @@ public class SettingsActivity extends Activity {
     private Button testButton;
     private Button scanButton;
     private Button printSettingsButton;
+    private Button checkUpdatesButton;
     private TextView statusView;
     private TextView discoveredView;
 
     private ExecutorService executor;
+    private ExecutorService updateExecutor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean busy;
+    private AlertDialog updateDialog;
+    private ProgressDialog downloadDialog;
+    private boolean updateCheckRunning;
+    private boolean updateDownloadRunning;
+    private boolean installRunning;
+    private boolean waitingInstallPermission;
+    private File pendingInstallApk;
 
     private MdnsBrowser scanBrowser;
     private boolean scanActive;
@@ -93,6 +109,7 @@ public class SettingsActivity extends Activity {
         testButton = findViewById(R.id.btn_test);
         scanButton = findViewById(R.id.btn_scan);
         printSettingsButton = findViewById(R.id.btn_print_settings);
+        checkUpdatesButton = findViewById(R.id.btn_check_updates);
         statusView = findViewById(R.id.text_status);
         discoveredView = findViewById(R.id.text_discovered);
 
@@ -102,6 +119,20 @@ public class SettingsActivity extends Activity {
                 Thread t = new Thread(r, "RaccoonSettingsWorker");
                 t.setDaemon(true);
                 return t;
+            }
+        });
+        updateExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "RaccoonUpdateWorker");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        UpdateInstaller.setListener(new UpdateInstaller.Listener() {
+            @Override
+            public void onInstallResult(boolean success, String message) {
+                handleInstallResult(success, message);
             }
         });
 
@@ -139,21 +170,42 @@ public class SettingsActivity extends Activity {
                 openSystemPrintSettings();
             }
         });
+        checkUpdatesButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkForUpdates(true);
+            }
+        });
+
+        maybeAutoCheckUpdates();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshDiscoveredList();
+        resumePendingInstallIfNeeded();
     }
 
     @Override
     protected void onDestroy() {
+        UpdateInstaller.setListener(null);
         scanActive = false;
         mainHandler.removeCallbacks(scanMdnsTimeout);
         stopScanBrowser();
+        if (updateDialog != null) {
+            try {
+                updateDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            updateDialog = null;
+        }
+        dismissDownloadDialog();
         if (executor != null) {
             executor.shutdownNow();
+        }
+        if (updateExecutor != null) {
+            updateExecutor.shutdownNow();
         }
         super.onDestroy();
     }
@@ -655,8 +707,302 @@ public class SettingsActivity extends Activity {
         // Footer
         p.setColor(0xFF64748B);
         p.setTextSize(30);
-        c.drawText("Raccoon Print Service 2.1  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
+        c.drawText("Raccoon Print Service 2.2  ·  IPP / PDF / URF / PWG Raster", 90, 1672, p);
         return bitmap;
+    }
+
+    // ---------------------------------------------------------------------
+    // Self-update (GitHub Releases)
+    // ---------------------------------------------------------------------
+
+    private void maybeAutoCheckUpdates() {
+        SharedPreferences prefs = Prefs.get(this);
+        long now = System.currentTimeMillis();
+        long last = Prefs.getLastUpdateCheck(prefs);
+        if (last > 0 && now >= last && now - last < UpdateManager.CHECK_INTERVAL_MS) {
+            return;
+        }
+        Prefs.setLastUpdateCheck(prefs, now);
+        checkForUpdates(false);
+    }
+
+    private void checkForUpdates(final boolean manual) {
+        if (updateCheckRunning) {
+            if (manual) {
+                showStatus("Проверка обновлений уже выполняется…", false);
+            }
+            return;
+        }
+        if (updateExecutor == null || updateExecutor.isShutdown()) {
+            return;
+        }
+        updateCheckRunning = true;
+        if (manual) {
+            if (checkUpdatesButton != null) {
+                checkUpdatesButton.setEnabled(false);
+            }
+            showStatus("Проверяем обновления на GitHub…", false);
+        }
+        Prefs.setLastUpdateCheck(Prefs.get(this), System.currentTimeMillis());
+        final Context appContext = getApplicationContext();
+        updateExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final UpdateManager.CheckResult result = UpdateManager.checkForUpdate(appContext);
+                postUi(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateCheckRunning = false;
+                        if (checkUpdatesButton != null) {
+                            checkUpdatesButton.setEnabled(true);
+                        }
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (result.ok && result.update != null) {
+                            showUpdateDialog(result);
+                        } else if (manual) {
+                            if (result.ok) {
+                                showStatus("Установлена последняя версия ("
+                                        + result.currentVersion + ").", false);
+                            } else {
+                                showStatus("Не удалось проверить обновления: "
+                                        + result.message, true);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void showUpdateDialog(final UpdateManager.CheckResult result) {
+        if (isFinishing() || isDestroyed() || result.update == null) {
+            return;
+        }
+        if (updateDialog != null && updateDialog.isShowing()) {
+            return;
+        }
+        final UpdateManager.UpdateInfo update = result.update;
+        StringBuilder message = new StringBuilder();
+        message.append("Установлена версия ").append(result.currentVersion)
+                .append(", доступна версия ").append(update.versionName).append(".");
+        if (update.apkSize > 0) {
+            message.append("\nРазмер обновления: ")
+                    .append(Formatter.formatShortFileSize(this, update.apkSize)).append(".");
+        }
+        String notes = update.notes == null ? "" : update.notes.trim();
+        if (!notes.isEmpty()) {
+            if (notes.length() > 1500) {
+                notes = notes.substring(0, 1500).trim() + "…";
+            }
+            message.append("\n\nЧто нового:\n").append(notes);
+        }
+        updateDialog = new AlertDialog.Builder(this)
+                .setTitle("Доступно обновление " + update.versionName)
+                .setMessage(message.toString())
+                .setPositiveButton("Обновить", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startUpdateDownload(update);
+                    }
+                })
+                .setNegativeButton("Позже", null)
+                .show();
+    }
+
+    private void startUpdateDownload(final UpdateManager.UpdateInfo update) {
+        if (updateDownloadRunning) {
+            showStatus("Загрузка обновления уже идёт…", false);
+            return;
+        }
+        if (updateExecutor == null || updateExecutor.isShutdown()) {
+            return;
+        }
+        updateDownloadRunning = true;
+        final ProgressDialog progress = new ProgressDialog(this);
+        progress.setTitle("Обновление " + update.versionName);
+        progress.setMessage("Загрузка обновления…");
+        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progress.setMax(100);
+        progress.setProgress(0);
+        progress.setCancelable(false);
+        progress.setCanceledOnTouchOutside(false);
+        progress.show();
+        downloadDialog = progress;
+
+        final Context appContext = getApplicationContext();
+        updateExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final File apk = UpdateManager.downloadApk(appContext, update,
+                            new UpdateManager.ProgressListener() {
+                                @Override
+                                public void onProgress(final int percent) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (downloadDialog == progress && progress.isShowing()) {
+                                                progress.setProgress(Math.max(0, Math.min(100, percent)));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    postUi(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateDownloadRunning = false;
+                            dismissDownloadDialog();
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            showStatus("Обновление " + update.versionName + " загружено.", false);
+                            promptInstallDownloadedApk(apk);
+                        }
+                    });
+                } catch (final Exception e) {
+                    postUi(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateDownloadRunning = false;
+                            dismissDownloadDialog();
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            String msg = e.getMessage();
+                            if (msg == null || msg.trim().isEmpty()) {
+                                msg = e.getClass().getSimpleName();
+                            }
+                            showErrorDialog("Не удалось скачать обновление",
+                                    "Проверьте подключение к интернету и попробуйте ещё раз.\n\n" + msg);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void dismissDownloadDialog() {
+        if (downloadDialog != null) {
+            try {
+                downloadDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            downloadDialog = null;
+        }
+    }
+
+    private void promptInstallDownloadedApk(File apk) {
+        if (apk == null || !apk.exists()) {
+            showStatus("Файл обновления не найден. Попробуйте проверить обновления ещё раз.", true);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            waitingInstallPermission = true;
+            pendingInstallApk = apk;
+            showStatus("Разрешите Raccoon Print Service установку неизвестных приложений — "
+                    + "после этого откроется установщик.", false);
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                waitingInstallPermission = false;
+                pendingInstallApk = null;
+                showErrorDialog("Не удалось открыть настройки разрешения",
+                        "Разрешите установку из неизвестных источников в настройках Android "
+                                + "для Raccoon Print Service и нажмите «Проверить обновления» ещё раз.\n\n"
+                                + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            }
+            return;
+        }
+        startUpdateInstall(apk);
+    }
+
+    private void resumePendingInstallIfNeeded() {
+        if (!waitingInstallPermission) {
+            return;
+        }
+        waitingInstallPermission = false;
+        File apk = pendingInstallApk;
+        pendingInstallApk = null;
+        if (apk == null || !apk.exists()) {
+            return;
+        }
+        boolean allowed = Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+        if (allowed) {
+            startUpdateInstall(apk);
+        } else {
+            showStatus("Без разрешения «Установка неизвестных приложений» обновление установить нельзя.", true);
+        }
+    }
+
+    private void startUpdateInstall(final File apk) {
+        if (apk == null || !apk.exists()) {
+            showStatus("Файл обновления не найден. Проверьте обновления ещё раз.", true);
+            return;
+        }
+        if (installRunning) {
+            showStatus("Установка обновления уже выполняется…", false);
+            return;
+        }
+        if (updateExecutor == null || updateExecutor.isShutdown()) {
+            return;
+        }
+        installRunning = true;
+        showStatus("Подготовка обновления к установке…", false);
+        final Context appContext = getApplicationContext();
+        updateExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    UpdateInstaller.install(appContext, apk);
+                    postUi(new Runnable() {
+                        @Override
+                        public void run() {
+                            showStatus("Система запросит подтверждение установки. "
+                                    + "Нажмите «Установить», чтобы обновить приложение.", false);
+                        }
+                    });
+                } catch (final Exception e) {
+                    postUi(new Runnable() {
+                        @Override
+                        public void run() {
+                            installRunning = false;
+                            String msg = e.getMessage();
+                            if (msg == null || msg.trim().isEmpty()) {
+                                msg = e.getClass().getSimpleName();
+                            }
+                            showStatus("Не удалось запустить установку обновления: " + msg, true);
+                            showErrorDialog("Не удалось запустить установку обновления",
+                                    "Скачайте APK со страницы релизов GitHub и установите вручную.\n\n"
+                                            + msg);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void handleInstallResult(boolean success, String message) {
+        installRunning = false;
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        showStatus(message, !success);
+    }
+
+    private void showErrorDialog(String title, String message) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("Ок", null)
+                .show();
     }
 
     // ---------------------------------------------------------------------

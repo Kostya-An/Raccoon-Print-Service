@@ -58,7 +58,7 @@ keytool -genkeypair -keystore raccoon-release.jks -storetype PKCS12 -alias racco
 
 ## Выпуск релиза
 
-1. Обновите версию в `AndroidManifest.xml` (`versionCode`, `versionName`) и раздел в `CHANGELOG.md`.
+1. Обновите версию в `AndroidManifest.xml` (`versionCode`, `versionName`) и раздел в `CHANGELOG.md`. `versionCode` должен возрастать в каждом релизе, а `versionName` — соответствовать тегу (например, `2.2` для `v2.2.0`), иначе встроенная проверка обновлений не увидит новый релиз.
 2. Закоммитьте изменения и отправьте их в `main`.
 3. Поставьте тег и отправьте его:
 
@@ -90,7 +90,10 @@ git push --force origin refs/tags/v2.1.0
 | `src/.../PdfImageBuilder.java` | Минимальный PDF из JPEG (одна или несколько страниц) для PDF-принтеров |
 | `src/.../IppClient.java` | Мини-клиент IPP/1.1: `Get-Printer-Attributes` (форматы, бумага, дуплекс, цвет, разрешения), `Print-Job` с `PrintOptions` (`media`, `copies`, `sides`, `print-color-mode`, `printer-resolution`) |
 | `src/.../MediaProfiles.java` | Каталог бумаги: IPP-ключ → размеры в mils/пунктах/пикселях 300/600 dpi; разбор произвольных `*_<w>x<h>mm|in` |
-| `src/.../SettingsActivity.java` | Экран приложения: настройки, поиск в сети, проверка связи, тестовая печать |
+| `src/.../SettingsActivity.java` | Экран приложения: настройки, поиск в сети, проверка связи, тестовая печать, проверка и установка обновлений |
+| `src/.../UpdateManager.java` | Проверка последнего стабильного релиза GitHub API, числовое сравнение версий, загрузка APK по HTTPS с проверкой размера и SHA-256 |
+| `src/.../UpdateInstaller.java` | Установка скачанного APK через `PackageInstaller` session (API 21+), статусный `PendingIntent` |
+| `src/.../UpdateInstallReceiver.java` | Приём статусов установки, запуск системного подтверждения, сообщения о результате и ошибках |
 | `build.ps1` | Сборка APK без Gradle |
 
 ## Как это работает
@@ -104,6 +107,11 @@ git push --force origin refs/tags/v2.1.0
    - `image/urf` (W8) → `PdfRenderer` рендерит страницы в 300 dpi bitmap, `UrfEncoder` масштабирует под сетку 300/600 dpi выбранного формата бумаги, переводит в серый и пишет URF (`UNIRAST\0`, 32-байтный заголовок страницы с флагами simplex/duplex, PackBits + повтор строк);
    - `image/pwg-raster` → `PwgRasterEncoder` пишет `RaS2`, 1796-байтный заголовок страницы PWG (включая duplex/tumble и цветовое пространство) и строки, сжатые модифицированным PackBits; при цветном режиме и наличии `srgb_8` кодирует настоящий 24-бит RGB, иначе серый.
 6. **Отправка.** `IppClient` шлёт `Print-Job` (`application/ipp`) с `document-format`, `media` (IPP-ключ выбранной бумаги), `copies`, `sides`, `print-color-mode` (только когда режим известен/поддерживается принтером) и `printer-resolution` для растров. Задание считается выполненным после успешного IPP-ответа.
+7. **Обновления.** `SettingsActivity` при запуске сверяет время последней проверки (`Prefs.KEY_UPDATE_LAST_CHECK`, ключ `update_last_check_ms`) и, если прошло не менее 24 часов (или проверка ещё не выполнялась), запускает `UpdateManager.checkForUpdate()` в фоне. Запрос идёт на `https://api.github.com/repos/Kostya-An/Raccoon-Print-Service/releases/latest` с `User-Agent`; `tag_name` сравнивается с `versionName` числовым сравнением компонентов (`v2.2.0` равно `2.2`), draft/prerelease пропускаются. Если версия новее, показывается диалог с номером версии, размером APK и текстом релиза. Кнопка «Проверить обновления» запускает ту же проверку вручную и сообщает об ошибках сети; автоматическая проверка при ошибке молчит.
+
+   По «Обновить» `UpdateManager.downloadApk()` скачивает APK по HTTPS (редиректы допускаются только на HTTPS, не более 5) в `files/updates/`, сверяет длину с размером ассета и SHA-256 с полем `digest` ответа GitHub API (если оно присутствует; сейчас GitHub отдаёт `sha256:<hex>`). На Android 8.0+ (`API 26`) проверяется `PackageManager.canRequestPackageInstalls()`; без разрешения открывается `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`, а при возврате в `onResume` установка продолжается. На Android 12+ (`API 31`) к `PendingIntent` добавляется `FLAG_MUTABLE` (`0x02000000`, в `compileSdk 30` константы ещё нет), иначе система не доставит extras со статусом.
+
+   Установка выполняется в `UpdateInstaller.install()` через `PackageInstaller` session с `MODE_FULL_INSTALL`: APK копируется в сессию (`openWrite("base.apk")`), затем `commit(statusIntent)`. Это работает на API 21+ и не требует `FileProvider`/`file://` (на Android 5–6 системный установщик принимает только `file://`, а внутренние файлы недоступны другим приложениям). `UpdateInstallReceiver` (неэкспортируемый, explicit `PendingIntent`) при `STATUS_PENDING_USER_ACTION` запускает системное окно подтверждения, а по финальному статусу показывает результат и обновляет статус в `SettingsActivity` через слабую ссылку `UpdateInstaller.Listener`. Отменённая установка возвращает `STATUS_FAILURE_ABORTED`; конфликт подписи — `STATUS_FAILURE_CONFLICT`. Разрешение `REQUEST_INSTALL_PACKAGES` объявлено в манифесте.
 
 > Проверено на Xerox WorkCentre 3025: IPP Print-Job с URF (`W8`, 4960×7016, 600 dpi) завершается статусом `job-completed-successfully` (job-state=9). Остальные форматы, производители и новые параметры (дуплекс, цвет `srgb_8`, произвольные бумаги) реализованы по спецификациям PWG 5102.4 / CUPS и требуют проверки на конкретных устройствах — сообщайте о результатах в Issues.
 

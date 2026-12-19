@@ -27,6 +27,7 @@ public final class Prefs {
     public static final String KEY_PATH = "path";
     public static final String KEY_NAME = "printer_name";
     public static final String KEY_PRINTERS = "printers_json";
+    public static final String KEY_UPDATE_LAST_CHECK = "update_last_check_ms";
 
     public static final String DEFAULT_HOST = "192.168.1.100";
     public static final int DEFAULT_PORT = 631;
@@ -38,6 +39,15 @@ public final class Prefs {
 
     public static SharedPreferences get(Context context) {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    /** Timestamp of the last update check attempt (0 when never checked). */
+    public static long getLastUpdateCheck(SharedPreferences prefs) {
+        return prefs.getLong(KEY_UPDATE_LAST_CHECK, 0L);
+    }
+
+    public static void setLastUpdateCheck(SharedPreferences prefs, long timeMs) {
+        prefs.edit().putLong(KEY_UPDATE_LAST_CHECK, timeMs).apply();
     }
 
     // ---------------------------------------------------------------------

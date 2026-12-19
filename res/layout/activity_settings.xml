@@ -260,6 +260,17 @@
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF" />
 
+            <Button
+                android:id="@+id/btn_check_updates"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#E2E8F0"
+                android:minHeight="48dp"
+                android:text="Проверить обновления"
+                android:textAllCaps="false"
+                android:textColor="#0F172A" />
+
             <TextView
                 android:id="@+id/text_status"
                 android:layout_width="match_parent"
@@ -345,7 +356,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:lineSpacingExtra="4dp"
-                android:text="•  Документы PDF (включая многостраничные) и изображения JPG / PNG / WebP.\n•  Автопоиск принтеров в Wi-Fi/LAN сети (mDNS _ipp._tcp) и сканирование подсети.\n•  Форматы печати: PDF напрямую, Apple Raster (URF, W8) и PWG Raster (IPP Everywhere).\n•  Форматы бумаги: A4, Letter, Legal, A5, B5, Executive, DL, C5, Monarch и другие — выбираются по размеру страницы.\n•  Растровые форматы печатаются в ч/б 300/600 dpi в зависимости от возможностей принтера; PDF сохраняет цвет, если принтер цветной.\n•  Односторонняя печать; альбомные страницы поворачиваются автоматически."
+                android:text="•  Документы PDF (включая многостраничные) и изображения JPG / PNG / WebP / BMP.\n•  Автопоиск принтеров в Wi-Fi/LAN сети (mDNS/AirPrint) и сканирование подсети.\n•  Форматы печати: PDF напрямую, Apple Raster (URF) и PWG Raster (IPP Everywhere).\n•  Бумага, копии, цвет, двусторонняя печать (Android 6.0+), разрешение 300/600 dpi и диапазон страниц — если принтер это поддерживает.\n•  Цвет сохраняется при печати PDF и в цветном PWG Raster; URF печатает в оттенках серого.\n•  Автоматическая проверка обновлений раз в сутки."
                 android:textColor="#1E293B"
                 android:textSize="14sp" />
         </LinearLayout>
@@ -355,7 +366,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:gravity="center"
-            android:text="Raccoon Print Service 2.0 · открытый код (GitHub)"
+            android:text="Raccoon Print Service 2.2 · открытый код (GitHub)"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
     </LinearLayout>
