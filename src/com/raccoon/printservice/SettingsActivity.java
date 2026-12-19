@@ -170,7 +170,7 @@ public class SettingsActivity extends Activity {
     private boolean saveFromFields(boolean announce) {
         String host = Prefs.normalizeHost(hostEdit.getText().toString());
         if (host.isEmpty()) {
-            showStatus("Укажите IP-адрес или имя принтера (например, 192.168.3.181).", true);
+            showStatus("Укажите IP-адрес или имя принтера (например, 192.168.1.100).", true);
             hostEdit.requestFocus();
             return false;
         }

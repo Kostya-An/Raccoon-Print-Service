@@ -83,7 +83,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="5dp"
                 android:background="@drawable/bg_input"
-                android:hint="192.168.3.181"
+                android:hint="192.168.1.100"
                 android:imeOptions="actionNext"
                 android:inputType="textUri"
                 android:padding="12dp"

@@ -49,7 +49,7 @@
 7. Включите сервис в системе: Настройки Android → Подключённые устройства → Печать → **Raccoon Print Service**.
 8. В любом приложении (Chrome, PDF-читалка, Галерея и т.д.): Поделиться / ⋮ → **Печать** → выберите нужный принтер из списка.
 
-Телефон и принтер должны быть в одной Wi-Fi/LAN сети. Для ручного режима по умолчанию подставлен адрес `192.168.3.181:631/ipp/print` (Xerox WorkCentre 3025) — поменяйте его, если у вас другой принтер.
+Телефон и принтер должны быть в одной Wi-Fi/LAN сети. Для ручного режима по умолчанию подставлен нейтральный адрес `192.168.1.100:631/ipp/print` — замените его на адрес вашего принтера (например, Xerox WorkCentre 3025).
 
 ## Сборка из исходников
 
@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ### Подпись release-сборки
 
-По умолчанию используется `raccoon-debug.keystore` (генерируется автоматически, в git не попадает). Для собственной подписи задайте переменные окружения перед запуском `build.ps1`:
+Локально по умолчанию используется `raccoon-debug.keystore` (генерируется автоматически, в git не попадает). Для собственной подписи задайте переменные окружения перед запуском `build.ps1`:
 
 ```powershell
 $env:RACCOON_KEYSTORE = "C:\keys\raccoon-release.jks"
@@ -74,6 +74,25 @@ $env:RACCOON_KEYSTORE_PASS = "..."
 $env:RACCOON_KEY_PASS = "..."
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
+
+Для GitHub Releases workflow `.github/workflows/release.yml` **обязательно требует** постоянный release-keystore в secrets: без них сборка релиза останавливается до компиляции, потому что сгенерированный на раннере ключ каждый раз новый и APK не установился бы поверх предыдущего релиза (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Создайте keystore один раз (файл `raccoon-release.jks` игнорируется git):
+
+```powershell
+keytool -genkeypair -keystore raccoon-release.jks -storetype PKCS12 -alias raccoon `
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Raccoon Print Service, O=Raccoon, C=RU"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("raccoon-release.jks")) | Set-Clipboard
+```
+
+Затем добавьте secrets в репозитории GitHub (Settings → Secrets and variables → Actions):
+
+| Secret | Значение |
+| --- | --- |
+| `RACCOON_KEYSTORE_BASE64` | содержимое `raccoon-release.jks` в base64 (из буфера обмена) |
+| `RACCOON_KEY_ALIAS` | `raccoon` (или ваш alias) |
+| `RACCOON_KEYSTORE_PASS` | пароль хранилища |
+| `RACCOON_KEY_PASS` | пароль ключа; необязательно, если совпадает с паролем хранилища (рекомендуется для PKCS12) |
+
+Сам keystore и пароли никогда не коммитьте — они должны оставаться только локально и в GitHub Secrets.
 
 ## Структура проекта
 
@@ -114,8 +133,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 - `.gitignore` — не попадают `build/`, `*.apk`, `*.keystore`, `*.jks`, `local.properties`, IDE-файлы и локальные заметки `LOCAL_*.md`;
 - `.git/info/exclude` (только локально, не коммитится) — персональные файлы вроде `LOCAL_NOTES.md`, `raccoon-debug.keystore`, `RaccoonPrintService.apk`;
-- `.github/workflows/build.yml` — сборка APK на каждый push/PR и загрузка артефакта;
-- `.github/workflows/release.yml` — по тегу `v*` собирает APK и создаёт GitHub Release;
+- `.github/workflows/build.yml` — сборка APK на каждый push/PR и загрузка артефакта (минимальные права `contents: read`, actions закреплены по SHA);
+- `.github/workflows/release.yml` — по тегу `v*` проверяет наличие signing secrets, собирает APK с постоянным release-keystore и создаёт GitHub Release;
 - `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, шаблоны Issues/PR, `LICENSE` (MIT).
 
 Первый выпуск:
@@ -130,7 +149,7 @@ git tag v2.0.0
 git push origin v2.0.0
 ```
 
-Workflow `release.yml` соберёт APK и создаст релиз. Для подписи релизной сборки добавьте secrets `RACCOON_KEYSTORE_BASE64` (keystore в base64), `RACCOON_KEY_ALIAS`, `RACCOON_KEYSTORE_PASS`, `RACCOON_KEY_PASS` — без них APK подписывается автоматически сгенерированным debug-ключом.
+Workflow `release.yml` соберёт APK и создаст релиз. Перед первым тегом добавьте secrets `RACCOON_KEYSTORE_BASE64`, `RACCOON_KEY_ALIAS`, `RACCOON_KEYSTORE_PASS` (и при необходимости `RACCOON_KEY_PASS`) — без них workflow завершится ошибкой с подсказкой, как описано в разделе «Подпись release-сборки».
 
 ## Приватность
 

@@ -28,7 +28,7 @@ public final class Prefs {
     public static final String KEY_NAME = "printer_name";
     public static final String KEY_PRINTERS = "printers_json";
 
-    public static final String DEFAULT_HOST = "192.168.3.181";
+    public static final String DEFAULT_HOST = "192.168.1.100";
     public static final int DEFAULT_PORT = 631;
     public static final String DEFAULT_PATH = "/ipp/print";
     public static final String DEFAULT_NAME = "Raccoon Printer";
@@ -356,8 +356,8 @@ public final class Prefs {
     }
 
     /**
-     * Accepts what people usually paste: "192.168.3.181", "http://192.168.3.181:631/ipp/print",
-     * "192.168.3.181/ipp/print" etc. and reduces it to a bare host name / IP address.
+     * Accepts what people usually paste: "192.168.1.100", "http://192.168.1.100:631/ipp/print",
+     * "192.168.1.100/ipp/print" etc. and reduces it to a bare host name / IP address.
      */
     public static String normalizeHost(String input) {
         String host = input == null ? "" : input.trim();

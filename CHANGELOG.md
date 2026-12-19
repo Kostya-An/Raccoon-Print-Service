@@ -27,6 +27,7 @@
 
 - `PrintJobProcessor` читает `PrintJobInfo.getCopies()`, `getPages()`, `getAttributes()` (`MediaSize`, `colorMode`, `duplexMode`, `resolution`) и применяет выбранные параметры к рендеру и IPP-заданию; `print-color-mode` отправляется только если принтер его рекламирует.
 - `RaccoonDiscoverySession.buildCapabilities()` строит список бумаг, разрешений, цветовых режимов и дуплекса из реальных возможностей принтера.
+- Нейтральный IP принтера по умолчанию (`192.168.1.100`), минимальные права и закреплённые по SHA версии GitHub Actions; релизный workflow требует настроенный постоянный release-keystore в secrets.
 - Версия 2.1 (`versionCode` 3).
 
 ## [2.0.0] — 2026-12-19
